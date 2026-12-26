@@ -6,9 +6,10 @@
 //! or instant app launches.
 
 use crate::glass_window::{GlassSurface, SHADOW_PAD};
+use crate::theme_palettes::paint_crystal_chrome;
 use crate::{bar, config_io, studio};
 use smooth_compose::{Align, TextStyle};
-use smooth_shapes::color::{Color, Palette};
+use smooth_shapes::color::Palette;
 use smooth_shapes::rect;
 use std::cell::RefCell;
 use win10ui_core::config::BackdropMode;
@@ -188,12 +189,7 @@ fn paint_palette(st: &PalState) {
     let (preview_title, preview_sub) = describe_preview(&st.query);
 
     st.surface.paint(|p| {
-        p.fill_gradient(
-            rect(0.0, 0.0, w, 46.0),
-            18.0,
-            &[(0.0, Color::WHITE.alpha(if pal.dark { 0.08 } else { 0.35 })), (1.0, Color::WHITE.alpha(0.0))],
-            false,
-        );
+        paint_crystal_chrome(p, w, h, 18.0, pal, 0.65);
 
         // Search input well
         let well = rect(18.0, 18.0, w - 36.0, 48.0);
@@ -225,7 +221,7 @@ fn paint_palette(st: &PalState) {
         p.icon(IC_RETURN, rect(w - 56.0, 80.0, 28.0, 74.0), 14.0, pal.accent);
 
         // Quick hint chips row
-        let chips = ["(12+8)*3", "100 km to mi", "timer 25", "snap left", "studio"];
+        let chips = ["(12+8)*3", "100 km to mi", "wiki rust", "yt lo-fi", "snap left"];
         let cw = (w - 36.0 - 24.0) / 5.0;
         for (i, ch) in chips.iter().enumerate() {
             let r = rect(18.0 + i as f32 * (cw + 6.0), h - 54.0, cw, 28.0);
@@ -365,7 +361,7 @@ unsafe extern "system" fn pal_proc(
             PAL.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
                     let (x, y) = st.surface.client_to_content(px, py);
-                    let chips = ["(12+8)*3", "100 km to mi", "timer 25", "snap left", "studio"];
+                    let chips = ["(12+8)*3", "100 km to mi", "wiki rust", "yt lo-fi", "snap left"];
                     let cw = (PAL_W - 36.0 - 24.0) / 5.0;
                     if y >= PAL_H - 54.0 && y <= PAL_H - 26.0 {
                         for (i, ch) in chips.iter().enumerate() {

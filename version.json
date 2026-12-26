@@ -1,11 +1,22 @@
 {
-  "version": "0.5.0",
+  "version": "2.0.0",
   "project": "Glaze (Windows 10 Better UI)",
+  "license": "GPL-3.0-only",
   "history": [
+    {
+      "version": "2.0.0",
+      "date": "2026-12-26",
+      "summary": "Glaze v2.0.0 Frosted Crystal Windows 10 Edition (GPL-3.0): Luminous White Glassmorphism + Dark Glass + 6 curated palettes (CrystalWhite, ObsidianGlass, AuroraSlate, RoseQuartz, EmeraldMist, AmberDusk + AutoWallpaper); Frosted Crystal Prism chrome across every island & modal; direct taskbar replacement by default with watchdog guard & verified Settings->Quit restoration across all monitors; expanded 736x562 Start & Apps modal with 24 real installed apps, exact Win32 HICON icons, and full wrapped names; per-monitor DDC/CI hardware brightness control (Display 1 & Display 2 via dxva2.dll); per-monitor window filtering & pinned items; 5 hover animation styles (Wave/Bounce/Glow/Lift/Minimal) + 5 spring physics presets; 4 scroll-over-bar actions (Volume/Brightness/Windows/Profile); Startup Time (ms) & Active Uptime telemetry; live Network throughput island (GetIfTable2); 10 Command Palette web search engines; instant pixel Eyedropper color picker."
+    },
+    {
+      "version": "1.0.0",
+      "date": "2026-12-26",
+      "summary": "First GNU GPL-3.0 public release on github.com/tharunganeshb/glaze with Smooth-style release notes and unified GPU GlassSurface across all 7 modals & Studio."
+    },
     {
       "version": "0.5.0",
       "date": "2026-12-26",
-      "summary": "Glaze v0.5.0 Glassmorphism & 60fps Spring Overhaul: unified GPU DirectComposition GlassSurface across ALL 7 modals (Memory, Processor, AI Limits, Home Panel, Start & Search, Quick Settings, Spotlight Command Palette) and the 8-tab Glaze Studio with live click+drag sliders; 60fps Rust smooth-motion::Animated dock wave magnification + luminous island hover glow (demand-driven timer, 0% idle overhead); live popover telemetry refresh; 3 visual audit/fix loops across all 10 screenshots; release LTO binary (dist/glaze.exe) and GitHub publication prep for itzmidaslab/glaze."
+      "summary": "Glassmorphism & 60fps Spring Overhaul: unified GPU DirectComposition GlassSurface across all 7 modals and Glaze Studio."
     },
     {
       "version": "0.4.0",

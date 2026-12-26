@@ -46,6 +46,28 @@ impl IconCache {
     }
 }
 
+/// Extracts the exact Windows shell icon for any `.exe` or `.lnk` file path.
+pub fn extract_file_icon(path: &str) -> Option<Rc<Bitmap>> {
+    let wpath: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut shfi = SHFILEINFOW::default();
+        let ok = SHGetFileInfoW(
+            PCWSTR(wpath.as_ptr()),
+            windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut shfi),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        );
+        if ok != 0 && !shfi.hIcon.0.is_null() {
+            let bmp = hicon_to_bitmap(shfi.hIcon, 32);
+            let _ = DestroyIcon(shfi.hIcon);
+            bmp
+        } else {
+            None
+        }
+    }
+}
+
 fn extract_window_icon(hwnd: HWND) -> Option<Rc<Bitmap>> {
     unsafe {
         let mut owned_icon = false;

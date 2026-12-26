@@ -1,11 +1,11 @@
 #![windows_subsystem = "windows"]
-//! Entry point for `win10-better-ui.exe`.
+//! Entry point for `glaze.exe` (Windows 10 Better UI, GPL-3.0).
 //!
-//! No black console window ever opens when launched directly.
-//! When invoked from a terminal with CLI flags (`--probe`, `--help`, `--restore`),
-//! attaches cleanly to the parent console.
-//! Defaults to safe `--try` mode (runs beside the Windows 10 taskbar without hiding it);
-//! pass `--replace` explicitly to hide the taskbar with the automatic watchdog guard.
+//! Double-clicking `glaze.exe` replaces the Windows 10 taskbar cleanly with a
+//! watchdog `--guard <pid>` process that unconditionally restores both primary
+//! and secondary taskbars on Quit, crash, or kill.
+//! Pass `--try` to run side-by-side above the Windows taskbar without hiding it.
+//! Pass `--restore` anytime to restore the Windows taskbar immediately.
 
 mod bar;
 mod clipboard_ui;
@@ -14,7 +14,10 @@ mod glass_window;
 mod palette_ui;
 mod popovers;
 mod studio;
+mod theme_palettes;
 
+use std::time::Instant;
+use win10ui_core::config::{ColorPalettePreset, ThemeMode};
 use win10ui_core::snap::SnapZone;
 use win10ui_platform::{probe, snap, taskbar};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
@@ -26,6 +29,7 @@ fn attach_parent_console_if_cli() {
 }
 
 fn main() {
+    let startup_t0 = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -108,9 +112,51 @@ fn main() {
         }
     }
 
-    // Safe by default: never hide the Windows taskbar unless `--replace` is explicitly passed.
-    let replace_mode = args.iter().any(|a| a == "--replace");
-    let try_mode = !replace_mode;
+    // Optional temporary theme override (e.g. `--theme white` or `--theme dark`) for preview/screenshots
+    if let Some(pos) = args.iter().position(|a| a == "--theme") {
+        if let Some(mode) = args.get(pos + 1).map(|s| s.to_ascii_lowercase()) {
+            match mode.as_str() {
+                "white" | "light" | "crystal" => {
+                    cfg.glass.mode = ThemeMode::Light;
+                    cfg.glass.palette_preset = ColorPalettePreset::CrystalWhite;
+                    cfg.glass.accent_override = None;
+                }
+                "dark" | "obsidian" => {
+                    cfg.glass.mode = ThemeMode::Dark;
+                    cfg.glass.palette_preset = ColorPalettePreset::ObsidianGlass;
+                    cfg.glass.accent_override = None;
+                }
+                "aurora" => {
+                    cfg.glass.mode = ThemeMode::Dark;
+                    cfg.glass.palette_preset = ColorPalettePreset::AuroraSlate;
+                    cfg.glass.accent_override = None;
+                }
+                "rose" => {
+                    cfg.glass.mode = ThemeMode::Dark;
+                    cfg.glass.palette_preset = ColorPalettePreset::RoseQuartz;
+                    cfg.glass.accent_override = None;
+                }
+                "emerald" => {
+                    cfg.glass.mode = ThemeMode::Dark;
+                    cfg.glass.palette_preset = ColorPalettePreset::EmeraldMist;
+                    cfg.glass.accent_override = None;
+                }
+                "amber" => {
+                    cfg.glass.mode = ThemeMode::Dark;
+                    cfg.glass.palette_preset = ColorPalettePreset::AmberDusk;
+                    cfg.glass.accent_override = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Glaze v2.0 replaces the Windows 10 taskbar by default on double-click (with watchdog guard).
+    // `--try` runs side-by-side without touching the Windows taskbar.
+    // `--smoke-ms` skips hiding the taskbar unless `--test-replace` is explicitly passed for QA.
+    let force_try = args.iter().any(|a| a == "--try");
+    let force_replace = args.iter().any(|a| a == "--replace");
+    let test_replace = args.iter().any(|a| a == "--test-replace");
     let open_studio = args.iter().any(|a| a == "--studio");
     let studio_tab = args
         .iter()
@@ -156,13 +202,27 @@ fn main() {
         .and_then(|p| args.get(p + 1))
         .and_then(|s| s.parse::<u64>().ok());
 
-    if replace_mode && smoke_ms.is_none() {
+    let replace_mode = if force_try {
+        false
+    } else if force_replace || test_replace {
+        true
+    } else {
+        cfg.replace_taskbar && smoke_ms.is_none()
+    };
+    let try_mode = !replace_mode;
+
+    let tb_snap = if replace_mode {
+        let snap = taskbar::snapshot_taskbar();
         let _guard = taskbar::spawn_guard();
         taskbar::hide_taskbar();
-    }
+        Some(snap)
+    } else {
+        None
+    };
 
     let res = bar::run_bar(
         cfg,
+        startup_t0,
         try_mode,
         open_studio,
         studio_tab,
@@ -173,31 +233,32 @@ fn main() {
         smoke_ms,
     );
 
-    if replace_mode && smoke_ms.is_none() {
-        taskbar::restore_taskbar(None);
+    if let Some(snap) = tb_snap {
+        taskbar::restore_taskbar(Some(snap.was_autohide));
     }
 
     if let Err(e) = res {
         attach_parent_console_if_cli();
-        eprintln!("win10-better-ui error: {e}");
+        eprintln!("glaze error: {e}");
         std::process::exit(1);
     }
 }
 
 fn print_help() {
     println!(
-        "Windows 10 Better UI (Qgenx)\n\
+        "Glaze v2.0.0 — Native Frosted Crystal Shell for Windows 10 & 11 (GPL-3.0)\n\
          \n\
          USAGE:\n\
-           win10-better-ui                        Run floating glass bar beside Windows taskbar (safe default)\n\
-           win10-better-ui --try --studio         Run with Dark Glass Customization Studio open\n\
-           win10-better-ui --replace              Replace Windows taskbar (with automatic watchdog guard)\n\
-           win10-better-ui --restore              Unconditionally restore the Windows taskbar\n\
-           win10-better-ui --probe                Check Windows 10 APIs (DirectComposition, Acrylic, Audio, OCR)\n\
-           win10-better-ui --profile <name>       Start with a Workspace Profile (Work, Dev, Focus, Gaming)\n\
-           win10-better-ui --export-preset <file> Export current visual theme preset as JSON\n\
-           win10-better-ui --import-preset <file> Import visual theme preset from JSON\n\
-           win10-better-ui --test-snap <zone>     Test Win10 snap tiling (left|right|top|bottom|center|max)\n\
-           win10-better-ui --smoke-ms <ms>        Run bar for <ms> milliseconds and exit cleanly (automated QA)"
+           glaze                                  Replace Windows taskbar with Glaze (automatic watchdog guard)\n\
+           glaze --try                            Run floating glass bar beside Windows taskbar (safe preview)\n\
+           glaze --try --studio                   Open Glaze Studio live customization panel in preview mode\n\
+           glaze --theme <white|dark|aurora|...>  Preview a palette (white, dark, aurora, rose, emerald, amber)\n\
+           glaze --restore                        Unconditionally restore the Windows taskbar on all monitors\n\
+           glaze --probe                          Check Windows 10 APIs (DirectComposition, Acrylic, Audio, OCR)\n\
+           glaze --profile <name>                 Start with a Workspace Profile (Work, Dev, Focus, Gaming)\n\
+           glaze --export-preset <file>           Export current visual theme preset as JSON\n\
+           glaze --import-preset <file>           Import visual theme preset from JSON\n\
+           glaze --test-snap <zone>               Test Win10 snap tiling (left|right|top|bottom|center|max)\n\
+           glaze --smoke-ms <ms>                  Run bar for <ms> milliseconds and exit cleanly (automated QA)"
     );
 }

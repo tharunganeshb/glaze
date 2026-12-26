@@ -1,30 +1,32 @@
-//! True GPU DirectComposition Glassmorphism Popovers (`GlassSurface` + `smooth-compose::Painter`).
+//! Glaze v2.0 GPU Frosted-Crystal Popovers (`GlassSurface` + `smooth-compose::Painter`).
 //!
-//! Every popover floats on real `Backdrop::Live` frosted glass with nine-grid soft shadows,
-//! top-lit specular glass rims, spring `pop_in`, crisp `Segoe MDL2 Assets` icons, smooth
-//! Bezier sparklines, anti-aliased rings, and hover-animated cards:
-//! - Memory (ring + Top 6 RAM processes + proportion bars)
-//! - Processor (live Bezier area sparkline + Top 6 CPU processes)
-//! - AI Limits (Codex / Antigravity / OpenCode / custom glowing meters + reset countdowns)
-//! - Home Panel (greeting, SMTC media card w/ real icons, 5m/15m/Focus 25, Stash/To-Do/Clipboard, week calendar)
-//! - Start & Search (frosted search pill + 4x3 pinned workflow tiles incl. Arke portable + footer)
-//! - Quick Settings (2x2 glass cards, click+drag Volume slider, 4x2 icon tiles, Studio/Restore footer)
+//! - Memory (ring + Top 6 RAM processes)
+//! - Processor (live Bezier sparkline + Top 6 CPU processes)
+//! - AI Limits (Codex / Antigravity / OpenCode / custom glowing meters)
+//! - Home Panel (greeting, startup ms & uptime, SMTC media, Focus timers, Stash/To-Do/Clipboard, calendar)
+//! - Expanded Start & Apps Modal (690x524, 24 real installed apps with exact Win32 icons & full wrapped names!)
+//! - Quick Settings (2x2 cards, separate Display 1 & Display 2 DDC/CI brightness sliders, Volume slider,
+//!   4x2 quick tiles incl. White/Dark Glass & Eyedropper Color Picker, Studio/Restore footer)
 
 use crate::glass_window::{GlassSurface, SHADOW_PAD};
+use crate::theme_palettes::paint_crystal_chrome;
 use crate::{bar, config_io, palette_ui, studio};
-use smooth_compose::{Align, Gfx, Painter, TextStyle};
+use smooth_compose::{Align, Bitmap, Gfx, Painter, TextStyle};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::rect;
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::rc::Rc;
-use win10ui_core::config::{BackdropMode, Config, ThemeMode};
+use win10ui_core::config::{BackdropMode, ColorPalettePreset, Config, ThemeMode};
 use win10ui_core::snap::SnapZone;
 use win10ui_core::transform::{smart_paste, SmartPasteMode};
 use win10ui_platform::{
     ai_limits::AiAccount,
-    audio, clipboard,
+    apps::InstalledApp,
+    audio,
+    brightness::{self, DisplayBrightness},
+    clipboard,
     disks::{DiskInfo, ProcEntry},
+    eyedropper,
     media::MediaNowPlaying,
     screenshot_stash::RecentScreenshot,
     snap, stats::SystemStats,
@@ -48,7 +50,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
-// Segoe MDL2 Assets glyphs
 const IC_GEAR: char = '\u{E713}';
 const IC_SEARCH: char = '\u{E721}';
 const IC_PREV: char = '\u{E892}';
@@ -64,20 +65,16 @@ const IC_MOON: char = '\u{E708}';
 const IC_SUN: char = '\u{E706}';
 const IC_CAM: char = '\u{E722}';
 const IC_TIMER: char = '\u{E916}';
-const IC_FOLDER: char = '\u{ED25}';
-const IC_GLOBE: char = '\u{E774}';
-const IC_TERM: char = '\u{E756}';
-const IC_EDIT: char = '\u{E70F}';
 const IC_SNAP_L: char = '\u{E76B}';
 const IC_SNAP_R: char = '\u{E76C}';
-const IC_SNAP_C: char = '\u{E740}';
 const IC_LINK: char = '\u{E71B}';
-const IC_CODE: char = '\u{E943}';
 const IC_USER: char = '\u{E77B}';
 const IC_SPARKLE: char = '\u{E734}';
 const IC_CLOSE: char = '\u{E8BB}';
 const IC_TASKMGR: char = '\u{E9D9}';
 const IC_CLIP: char = '\u{E77F}';
+const IC_PICKER: char = '\u{EF3C}';
+const IC_APP_FALLBACK: char = '\u{E737}';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PopoverKind {
@@ -89,7 +86,7 @@ pub enum PopoverKind {
     QuickSettings,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PopoverData {
     pub cfg: Config,
     pub disk: DiskInfo,
@@ -99,9 +96,13 @@ pub struct PopoverData {
     pub top_cpu: Vec<ProcEntry>,
     pub ai_accounts: Vec<AiAccount>,
     pub audio: audio::AudioState,
+    pub displays: Vec<DisplayBrightness>,
+    pub installed_apps: Vec<InstalledApp>,
     pub media: Option<MediaNowPlaying>,
     pub screenshots: Vec<RecentScreenshot>,
     pub clipboard_items: Vec<String>,
+    pub startup_ms: u64,
+    pub uptime_secs: u64,
 }
 
 #[derive(Clone)]
@@ -117,14 +118,22 @@ enum PopAction {
     CopyText(String),
     ToggleMute,
     SetVolume(u32),
+    SetBrightness(isize, u32),
     ToggleTheme,
     CycleProfile,
     Snap(SnapZone),
     SmartClip(SmartPasteMode),
+    PickColor,
     OpenUri(String),
     LaunchApp(String),
     TriggerScreenshot,
     RestoreTaskbar,
+}
+
+#[derive(Clone, Copy)]
+enum DragSlider {
+    Volume(f32, f32),
+    Brightness(usize, isize, f32, f32),
 }
 
 struct HitBtn {
@@ -133,11 +142,23 @@ struct HitBtn {
     w: f32,
     h: f32,
     icon: Option<char>,
+    bitmap: Option<Rc<Bitmap>>,
     label: String,
     sub: String,
     active: bool,
     radius: f32,
     action: PopAction,
+}
+
+struct SliderBar {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    icon: char,
+    label: String,
+    pct: u32,
+    kind: DragSlider,
 }
 
 struct PopState {
@@ -149,10 +170,10 @@ struct PopState {
     home_tab: usize,
     data: PopoverData,
     hits: Vec<HitBtn>,
+    sliders: Vec<SliderBar>,
     hovered: Option<usize>,
-    dragging_vol: bool,
+    dragging: Option<DragSlider>,
     tracking_mouse: bool,
-    vol_bar_rect: Option<(f32, f32, f32, f32)>,
     toast: Option<String>,
 }
 
@@ -160,23 +181,28 @@ thread_local! {
     static POP: RefCell<Option<PopState>> = const { RefCell::new(None) };
 }
 
-fn popover_dims(kind: PopoverKind) -> (f32, f32) {
+fn popover_dims(kind: PopoverKind, display_count: usize) -> (f32, f32) {
     match kind {
-        PopoverKind::Memory => (316.0, 336.0),
-        PopoverKind::Processor => (316.0, 336.0),
-        PopoverKind::AiLimits => (348.0, 418.0),
-        PopoverKind::HomePanel => (362.0, 488.0),
-        PopoverKind::StartSearch => (444.0, 412.0),
-        PopoverKind::QuickSettings => (356.0, 384.0),
+        PopoverKind::Memory => (320.0, 340.0),
+        PopoverKind::Processor => (320.0, 340.0),
+        PopoverKind::AiLimits => (352.0, 420.0),
+        PopoverKind::HomePanel => (372.0, 504.0),
+        PopoverKind::StartSearch => (736.0, 562.0),
+        PopoverKind::QuickSettings => {
+            let extra_disp = display_count.clamp(1, 2) as f32 * 52.0;
+            (378.0, 412.0 + extra_disp)
+        }
     }
 }
 
 pub fn refresh_open_popover(data: PopoverData, palette: Palette) {
     POP.with(|c| {
         if let Some(st) = c.borrow_mut().as_mut() {
-            if !st.dragging_vol {
+            if st.dragging.is_none() {
                 st.data = data;
                 st.palette = palette;
+                let live = !matches!(st.data.cfg.glass.backdrop, BackdropMode::Solid);
+                st.surface.restyle(&st.palette, live, st.data.cfg.glass.shadow_strength);
                 rebuild_hits(st);
                 paint_popover(st);
             }
@@ -213,7 +239,7 @@ pub fn toggle_popover(
         return;
     }
 
-    let (cw, ch) = popover_dims(kind);
+    let (cw, ch) = popover_dims(kind, data.displays.len());
     let pad_px = (SHADOW_PAD * scale).round() as i32;
     let total_w = ((cw + SHADOW_PAD * 2.0) * scale).round() as i32;
     let total_h = ((ch + SHADOW_PAD * 2.0) * scale).round() as i32;
@@ -227,7 +253,7 @@ pub fn toggle_popover(
 
     unsafe {
         let Ok(hinst) = GetModuleHandleW(None) else { return };
-        let cls = w!("Win10BetterUIGpuGlassPopover");
+        let cls = w!("GlazeV2GpuGlassPopover");
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(pop_proc),
@@ -280,10 +306,10 @@ pub fn toggle_popover(
             home_tab: 0,
             data,
             hits: Vec::new(),
+            sliders: Vec::new(),
             hovered: None,
-            dragging_vol: false,
+            dragging: None,
             tracking_mouse: false,
-            vol_bar_rect: None,
             toast: None,
         };
         rebuild_hits(&mut st);
@@ -296,198 +322,145 @@ pub fn toggle_popover(
     }
 }
 
-fn arke_portable_path() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
-    let root = exe.parent()?.parent()?.parent()?;
-    let cand: PathBuf = root.join("reference").join("Arke-portable").join("arke.exe");
-    cand.exists().then(|| cand.to_string_lossy().to_string())
-}
-
 fn rebuild_hits(st: &mut PopState) {
     st.hits.clear();
-    st.vol_bar_rect = None;
+    st.sliders.clear();
     let w = st.surface.content_w;
     let h = st.surface.content_h;
 
+    let push_btn = |v: &mut Vec<HitBtn>, x, y, w, h, icon, label: String, sub: String, active, radius, action| {
+        v.push(HitBtn { x, y, w, h, icon, bitmap: None, label, sub, active, radius, action });
+    };
+
     match st.kind {
         PopoverKind::Memory | PopoverKind::Processor => {
-            st.hits.push(HitBtn {
-                x: w - 114.0,
-                y: h - 38.0,
-                w: 98.0,
-                h: 26.0,
-                icon: Some(IC_TASKMGR),
-                label: "Task Mgr".into(),
-                sub: String::new(),
-                active: false,
-                radius: 8.0,
-                action: PopAction::LaunchApp("taskmgr.exe".into()),
-            });
+            push_btn(&mut st.hits, w - 116.0, h - 38.0, 100.0, 26.0, Some(IC_TASKMGR), "Task Mgr".into(), String::new(), false, 8.0, PopAction::LaunchApp("taskmgr.exe".into()));
         }
         PopoverKind::AiLimits => {
-            st.hits.push(HitBtn {
-                x: w - 42.0,
-                y: 14.0,
-                w: 28.0,
-                h: 28.0,
-                icon: Some(IC_GEAR),
-                label: String::new(),
-                sub: String::new(),
-                active: false,
-                radius: 8.0,
-                action: PopAction::OpenStudio,
-            });
+            push_btn(&mut st.hits, w - 42.0, 14.0, 28.0, 28.0, Some(IC_GEAR), String::new(), String::new(), false, 8.0, PopAction::OpenStudio);
         }
         PopoverKind::HomePanel => {
-            st.hits.push(HitBtn {
-                x: w - 42.0,
-                y: 16.0,
-                w: 28.0,
-                h: 28.0,
-                icon: Some(IC_GEAR),
-                label: String::new(),
-                sub: String::new(),
-                active: false,
-                radius: 8.0,
-                action: PopAction::OpenStudio,
-            });
+            push_btn(&mut st.hits, w - 42.0, 16.0, 28.0, 28.0, Some(IC_GEAR), String::new(), String::new(), false, 8.0, PopAction::OpenStudio);
 
-            // Media transport buttons inside glass media card
             let playing = st.data.media.as_ref().is_some_and(|m| m.is_playing);
-            st.hits.push(HitBtn { x: 28.0, y: 120.0, w: 40.0, h: 28.0, icon: Some(IC_PREV), label: String::new(), sub: String::new(), active: false, radius: 14.0, action: PopAction::MediaPrev });
-            st.hits.push(HitBtn { x: 74.0, y: 120.0, w: 46.0, h: 28.0, icon: Some(if playing { IC_PAUSE } else { IC_PLAY }), label: String::new(), sub: String::new(), active: true, radius: 14.0, action: PopAction::MediaPlayPause });
-            st.hits.push(HitBtn { x: 126.0, y: 120.0, w: 40.0, h: 28.0, icon: Some(IC_NEXT), label: String::new(), sub: String::new(), active: false, radius: 14.0, action: PopAction::MediaNext });
+            push_btn(&mut st.hits, 28.0, 128.0, 42.0, 28.0, Some(IC_PREV), String::new(), String::new(), false, 14.0, PopAction::MediaPrev);
+            push_btn(&mut st.hits, 76.0, 128.0, 48.0, 28.0, Some(if playing { IC_PAUSE } else { IC_PLAY }), String::new(), String::new(), true, 14.0, PopAction::MediaPlayPause);
+            push_btn(&mut st.hits, 130.0, 128.0, 42.0, 28.0, Some(IC_NEXT), String::new(), String::new(), false, 14.0, PopAction::MediaNext);
 
-            // Focus & Quick Timer pills
             let fm = st.data.cfg.home_panel.focus_minutes;
-            st.hits.push(HitBtn { x: 18.0, y: 168.0, w: 96.0, h: 30.0, icon: Some(IC_TIMER), label: "5 min".into(), sub: String::new(), active: false, radius: 10.0, action: PopAction::StartTimer(5, "Timer".into()) });
-            st.hits.push(HitBtn { x: 120.0, y: 168.0, w: 96.0, h: 30.0, icon: Some(IC_TIMER), label: "15 min".into(), sub: String::new(), active: false, radius: 10.0, action: PopAction::StartTimer(15, "Timer".into()) });
-            st.hits.push(HitBtn { x: 222.0, y: 168.0, w: 122.0, h: 30.0, icon: Some(IC_SPARKLE), label: format!("Focus {fm}"), sub: String::new(), active: true, radius: 10.0, action: PopAction::StartTimer(fm, "Focus".into()) });
+            push_btn(&mut st.hits, 18.0, 178.0, 98.0, 30.0, Some(IC_TIMER), "5 min".into(), String::new(), false, 10.0, PopAction::StartTimer(5, "Timer".into()));
+            push_btn(&mut st.hits, 122.0, 178.0, 98.0, 30.0, Some(IC_TIMER), "15 min".into(), String::new(), false, 10.0, PopAction::StartTimer(15, "Timer".into()));
+            push_btn(&mut st.hits, 226.0, 178.0, 128.0, 30.0, Some(IC_SPARKLE), format!("Focus {fm}"), String::new(), true, 10.0, PopAction::StartTimer(fm, "Focus".into()));
 
-            // Segmented Tabs: Stash / To do / Clipboard
             let tw = (w - 36.0) / 3.0;
             for (i, lbl) in ["Stash", "To do", "Clipboard"].iter().enumerate() {
-                st.hits.push(HitBtn {
-                    x: 18.0 + i as f32 * tw,
-                    y: 210.0,
-                    w: tw - 4.0,
-                    h: 28.0,
-                    icon: None,
-                    label: (*lbl).into(),
-                    sub: String::new(),
-                    active: st.home_tab == i,
-                    radius: 8.0,
-                    action: PopAction::SetHomeTab(i),
-                });
+                push_btn(&mut st.hits, 18.0 + i as f32 * tw, 220.0, tw - 4.0, 28.0, None, (*lbl).into(), String::new(), st.home_tab == i, 8.0, PopAction::SetHomeTab(i));
             }
 
             if st.home_tab == 0 {
                 for (i, sc) in st.data.screenshots.iter().take(4).enumerate() {
-                    st.hits.push(HitBtn {
-                        x: 18.0,
-                        y: 248.0 + i as f32 * 36.0,
-                        w: w - 36.0,
-                        h: 30.0,
-                        icon: Some(IC_CAM),
-                        label: sc.name.clone(),
-                        sub: "Copy path".into(),
-                        active: false,
-                        radius: 9.0,
-                        action: PopAction::CopyText(sc.path.to_string_lossy().to_string()),
-                    });
+                    push_btn(&mut st.hits, 18.0, 258.0 + i as f32 * 36.0, w - 36.0, 30.0, Some(IC_CAM), sc.name.clone(), "Copy path".into(), false, 9.0, PopAction::CopyText(sc.path.to_string_lossy().to_string()));
                 }
             } else if st.home_tab == 2 {
                 for (i, item) in st.data.clipboard_items.iter().take(4).enumerate() {
                     let preview: String = item.replace('\n', " ").chars().take(34).collect();
-                    st.hits.push(HitBtn {
-                        x: 18.0,
-                        y: 248.0 + i as f32 * 36.0,
-                        w: w - 36.0,
-                        h: 30.0,
-                        icon: Some(IC_CLIP),
-                        label: preview,
-                        sub: "Copy".into(),
-                        active: false,
-                        radius: 9.0,
-                        action: PopAction::CopyText(item.clone()),
-                    });
+                    push_btn(&mut st.hits, 18.0, 258.0 + i as f32 * 36.0, w - 36.0, 30.0, Some(IC_CLIP), preview, "Copy".into(), false, 9.0, PopAction::CopyText(item.clone()));
                 }
             }
         }
         PopoverKind::StartSearch => {
-            // Frosted search trigger pill -> opens live Spotlight Command Palette
-            st.hits.push(HitBtn {
-                x: 18.0,
-                y: 18.0,
-                w: w - 36.0,
-                h: 38.0,
-                icon: Some(IC_SEARCH),
-                label: "Search apps, math, units, snap or web...  (Win+Alt+Space)".into(),
-                sub: String::new(),
-                active: false,
-                radius: 12.0,
-                action: PopAction::OpenPalette,
-            });
+            // Top Spotlight search bar pill
+            push_btn(
+                &mut st.hits,
+                20.0,
+                18.0,
+                w - 40.0,
+                40.0,
+                Some(IC_SEARCH),
+                "Search apps, files, math, units, snap or web (g / yt / gh / wiki / ai)...".into(),
+                String::new(),
+                false,
+                13.0,
+                PopAction::OpenPalette,
+            );
 
-            let file_mgr = st
-                .data
-                .cfg
-                .file_manager_path
-                .clone()
-                .or_else(arke_portable_path)
-                .unwrap_or_else(|| "explorer.exe".into());
-
-            let pinned: Vec<(char, &str, &str, PopAction)> = vec![
-                (IC_GLOBE, "Brave", "Browser", PopAction::LaunchApp("brave.exe".into())),
-                (IC_FOLDER, "Arke", "Rust Files", PopAction::LaunchApp(file_mgr)),
-                (IC_TERM, "Terminal", "PowerShell", PopAction::LaunchApp("wt.exe".into())),
-                (IC_EDIT, "Notepad", "Editor", PopAction::LaunchApp("notepad.exe".into())),
-                (IC_FOLDER, "Explorer", "Windows", PopAction::LaunchApp("explorer.exe".into())),
-                (IC_GEAR, "Settings", "Windows", PopAction::OpenUri("ms-settings:".into())),
-                (IC_SNAP_L, "Snap Left", "Win+Alt+←", PopAction::Snap(SnapZone::LeftHalf)),
-                (IC_SNAP_C, "Snap Focus", "Win+Alt+C", PopAction::Snap(SnapZone::CenterFocus)),
-                (IC_SNAP_R, "Snap Right", "Win+Alt+→", PopAction::Snap(SnapZone::RightHalf)),
-                (IC_LINK, "Clean URL", "Smart Paste", PopAction::SmartClip(SmartPasteMode::StripUrlTrackers)),
-                (IC_CODE, "Pretty JSON", "Smart Paste", PopAction::SmartClip(SmartPasteMode::PrettyJson)),
-                (IC_SPARKLE, "Studio", "Customize", PopAction::OpenStudio),
-            ];
-            let cols = 3;
-            let cw = (w - 48.0) / cols as f32;
-            for (i, (ic, lbl, sub, act)) in pinned.into_iter().enumerate() {
+            // Expanded 6x4 = 24 real installed apps grid with exact Win32 icons & full wrapped names!
+            let cols = 6usize;
+            let gap = 8.0;
+            let cell_w = (w - 40.0 - gap * (cols as f32 - 1.0)) / cols as f32;
+            let cell_h = 91.0;
+            for (i, app) in st.data.installed_apps.iter().take(24).enumerate() {
                 let col = i % cols;
                 let row = i / cols;
                 st.hits.push(HitBtn {
-                    x: 18.0 + col as f32 * (cw + 6.0),
-                    y: 92.0 + row as f32 * 64.0,
-                    w: cw,
-                    h: 56.0,
-                    icon: Some(ic),
-                    label: lbl.into(),
-                    sub: sub.into(),
+                    x: 20.0 + col as f32 * (cell_w + gap),
+                    y: 92.0 + row as f32 * (cell_h + gap),
+                    w: cell_w,
+                    h: cell_h,
+                    icon: if app.icon.is_none() { Some(IC_APP_FALLBACK) } else { None },
+                    bitmap: app.icon.clone(),
+                    label: app.name.clone(),
+                    sub: String::new(),
                     active: false,
                     radius: 12.0,
-                    action: act,
+                    action: PopAction::LaunchApp(app.path.clone()),
                 });
             }
 
-            st.hits.push(HitBtn { x: w - 160.0, y: h - 44.0, w: 96.0, h: 30.0, icon: Some(IC_GEAR), label: "Studio".into(), sub: String::new(), active: true, radius: 9.0, action: PopAction::OpenStudio });
-            st.hits.push(HitBtn { x: w - 56.0, y: h - 44.0, w: 38.0, h: 30.0, icon: Some(IC_CLOSE), label: String::new(), sub: String::new(), active: false, radius: 9.0, action: PopAction::Close });
+            // Bottom workflow footer bar
+            push_btn(&mut st.hits, w - 320.0, h - 46.0, 88.0, 30.0, Some(IC_SNAP_L), "Snap L".into(), String::new(), false, 9.0, PopAction::Snap(SnapZone::LeftHalf));
+            push_btn(&mut st.hits, w - 226.0, h - 46.0, 88.0, 30.0, Some(IC_SNAP_R), "Snap R".into(), String::new(), false, 9.0, PopAction::Snap(SnapZone::RightHalf));
+            push_btn(&mut st.hits, w - 132.0, h - 46.0, 74.0, 30.0, Some(IC_GEAR), "Studio".into(), String::new(), true, 9.0, PopAction::OpenStudio);
+            push_btn(&mut st.hits, w - 52.0, h - 46.0, 32.0, 30.0, Some(IC_CLOSE), String::new(), String::new(), false, 9.0, PopAction::Close);
         }
         PopoverKind::QuickSettings => {
             let cw = (w - 44.0) / 2.0;
-            st.hits.push(HitBtn { x: 18.0, y: 18.0, w: cw, h: 56.0, icon: Some(IC_WIFI), label: "Network".into(), sub: "Wi-Fi / Ethernet".into(), active: true, radius: 13.0, action: PopAction::OpenUri("ms-settings:network".into()) });
-            st.hits.push(HitBtn { x: 26.0 + cw, y: 18.0, w: cw, h: 56.0, icon: Some(IC_BT), label: "Bluetooth".into(), sub: "Devices".into(), active: false, radius: 13.0, action: PopAction::OpenUri("ms-settings:bluetooth".into()) });
-            st.hits.push(HitBtn { x: 18.0, y: 82.0, w: cw, h: 56.0, icon: Some(if st.data.audio.muted { IC_MUTE } else { IC_VOL }), label: if st.data.audio.muted { "Muted" } else { "Sound" }.into(), sub: format!("Output {}%", st.data.audio.volume_percent), active: !st.data.audio.muted, radius: 13.0, action: PopAction::ToggleMute });
-            st.hits.push(HitBtn { x: 26.0 + cw, y: 82.0, w: cw, h: 56.0, icon: Some(IC_POWER), label: "Power".into(), sub: st.data.cfg.active_profile.clone(), active: false, radius: 13.0, action: PopAction::OpenUri("ms-settings:powersleep".into()) });
+            push_btn(&mut st.hits, 18.0, 18.0, cw, 54.0, Some(IC_WIFI), "Network".into(), "Wi-Fi / Ethernet".into(), true, 13.0, PopAction::OpenUri("ms-settings:network".into()));
+            push_btn(&mut st.hits, 26.0 + cw, 18.0, cw, 54.0, Some(IC_BT), "Bluetooth".into(), "Devices".into(), false, 13.0, PopAction::OpenUri("ms-settings:bluetooth".into()));
+            push_btn(&mut st.hits, 18.0, 80.0, cw, 54.0, Some(if st.data.audio.muted { IC_MUTE } else { IC_VOL }), if st.data.audio.muted { "Muted" } else { "Sound" }.into(), format!("Output {}%", st.data.audio.volume_percent), !st.data.audio.muted, 13.0, PopAction::ToggleMute);
+            push_btn(&mut st.hits, 26.0 + cw, 80.0, cw, 54.0, Some(IC_POWER), "Power".into(), st.data.cfg.active_profile.clone(), false, 13.0, PopAction::OpenUri("ms-settings:powersleep".into()));
 
-            st.vol_bar_rect = Some((18.0, 152.0, w - 36.0, 32.0));
+            // Separate per-monitor Brightness Sliders (Display 1 Main & Display 2!)
+            let mut sy = 144.0;
+            for (idx, d) in st.data.displays.iter().take(2).enumerate() {
+                let lbl = if d.supported {
+                    d.label.clone()
+                } else {
+                    format!("{} (DDC)", d.label)
+                };
+                st.sliders.push(SliderBar {
+                    x: 18.0,
+                    y: sy,
+                    w: w - 36.0,
+                    h: 44.0,
+                    icon: IC_SUN,
+                    label: lbl,
+                    pct: d.brightness_pct,
+                    kind: DragSlider::Brightness(idx, d.hmon, 30.0, w - 60.0),
+                });
+                sy += 52.0;
+            }
 
-            let is_dark = !matches!(st.data.cfg.glass.mode, ThemeMode::Light);
+            // Master Volume Slider
+            st.sliders.push(SliderBar {
+                x: 18.0,
+                y: sy,
+                w: w - 36.0,
+                h: 44.0,
+                icon: if st.data.audio.muted { IC_MUTE } else { IC_VOL },
+                label: "Master Volume".into(),
+                pct: st.data.audio.volume_percent,
+                kind: DragSlider::Volume(30.0, w - 60.0),
+            });
+            sy += 54.0;
+
+            let is_light = matches!(st.data.cfg.glass.mode, ThemeMode::Light)
+                || matches!(st.data.cfg.glass.palette_preset, ColorPalettePreset::CrystalWhite);
             let tiles: Vec<(char, &str, bool, PopAction)> = vec![
                 (IC_TIMER, "Focus", false, PopAction::StartTimer(25, "Focus".into())),
-                (if is_dark { IC_MOON } else { IC_SUN }, if is_dark { "Dark" } else { "Light" }, is_dark, PopAction::ToggleTheme),
+                (if is_light { IC_SUN } else { IC_MOON }, if is_light { "White" } else { "Dark" }, true, PopAction::ToggleTheme),
+                (IC_PICKER, "Color", false, PopAction::PickColor),
                 (IC_CAM, "Shot", false, PopAction::TriggerScreenshot),
-                (IC_SUN, "Night", false, PopAction::OpenUri("ms-settings:nightlight".into())),
                 (IC_SNAP_L, "Snap L", false, PopAction::Snap(SnapZone::LeftHalf)),
                 (IC_SNAP_R, "Snap R", false, PopAction::Snap(SnapZone::RightHalf)),
                 (IC_LINK, "Clean", false, PopAction::SmartClip(SmartPasteMode::StripUrlTrackers)),
@@ -497,23 +470,12 @@ fn rebuild_hits(st: &mut PopState) {
             for (i, (ic, lbl, act_st, act)) in tiles.into_iter().enumerate() {
                 let col = i % 4;
                 let row = i / 4;
-                st.hits.push(HitBtn {
-                    x: 18.0 + col as f32 * (tw + 6.0),
-                    y: 200.0 + row as f32 * 64.0,
-                    w: tw,
-                    h: 56.0,
-                    icon: Some(ic),
-                    label: lbl.into(),
-                    sub: String::new(),
-                    active: act_st,
-                    radius: 12.0,
-                    action: act,
-                });
+                push_btn(&mut st.hits, 18.0 + col as f32 * (tw + 6.0), sy + row as f32 * 60.0, tw, 52.0, Some(ic), lbl.into(), String::new(), act_st, 12.0, act);
             }
 
-            st.hits.push(HitBtn { x: 18.0, y: h - 46.0, w: 102.0, h: 30.0, icon: Some(IC_GEAR), label: "Studio".into(), sub: String::new(), active: true, radius: 9.0, action: PopAction::OpenStudio });
-            st.hits.push(HitBtn { x: 126.0, y: h - 46.0, w: 114.0, h: 30.0, icon: None, label: "Restore Bar".into(), sub: String::new(), active: false, radius: 9.0, action: PopAction::RestoreTaskbar });
-            st.hits.push(HitBtn { x: 246.0, y: h - 46.0, w: 92.0, h: 30.0, icon: Some(IC_VOL), label: "Mixer".into(), sub: String::new(), active: false, radius: 9.0, action: PopAction::OpenUri("ms-settings:sound".into()) });
+            push_btn(&mut st.hits, 18.0, h - 44.0, 108.0, 30.0, Some(IC_GEAR), "Studio".into(), String::new(), true, 9.0, PopAction::OpenStudio);
+            push_btn(&mut st.hits, 132.0, h - 44.0, 126.0, 30.0, None, "Restore Bar".into(), String::new(), false, 9.0, PopAction::RestoreTaskbar);
+            push_btn(&mut st.hits, 264.0, h - 44.0, 96.0, 30.0, Some(IC_VOL), "Mixer".into(), String::new(), false, 9.0, PopAction::OpenUri("ms-settings:sound".into()));
         }
     }
 }
@@ -522,16 +484,10 @@ fn paint_popover(st: &PopState) {
     let pal = st.palette;
     let w = st.surface.content_w;
     let h = st.surface.content_h;
+    let frost = st.data.cfg.glass.white_glass_frost;
 
     st.surface.paint(|p| {
-        // Specular top glass sheen + subtle bottom rim glow for true glassmorphism depth
-        p.fill_gradient(
-            rect(0.0, 0.0, w, 64.0),
-            18.0,
-            &[(0.0, Color::WHITE.alpha(if pal.dark { 0.10 } else { 0.42 })), (1.0, Color::WHITE.alpha(0.0))],
-            false,
-        );
-        p.stroke(rect(0.5, 0.5, w - 1.0, h - 1.0), 17.5, 1.0, Color::WHITE.alpha(if pal.dark { 0.16 } else { 0.55 }));
+        paint_crystal_chrome(p, w, h, 18.0, pal, frost);
 
         match st.kind {
             PopoverKind::Memory => paint_memory(p, st, pal, w),
@@ -539,10 +495,9 @@ fn paint_popover(st: &PopState) {
             PopoverKind::AiLimits => paint_ai_limits(p, st, pal, w),
             PopoverKind::HomePanel => paint_home(p, st, pal, w, h),
             PopoverKind::StartSearch => paint_start(p, st, pal, w, h),
-            PopoverKind::QuickSettings => paint_quick(p, st, pal, w),
+            PopoverKind::QuickSettings => paint_quick_sliders(p, st, pal),
         }
 
-        // Draw all interactive frosted buttons/tiles
         for (i, b) in st.hits.iter().enumerate() {
             let hov = st.hovered == Some(i);
             let r = rect(b.x, b.y, b.w, b.h);
@@ -557,94 +512,116 @@ fn paint_popover(st: &PopState) {
             let border = if b.active {
                 pal.accent.alpha(0.75)
             } else if hov {
-                pal.rim.alpha(0.45)
+                pal.rim.alpha(0.55)
             } else {
                 pal.line
             };
             p.stroke(r, b.radius, 1.0, border);
 
-            let fg = if b.active { pal.text } else { pal.text };
+            // Real App Icon Tile (Start & Apps 6x4 grid — full wrapped names, zero truncation!)
+            if b.h >= 76.0 {
+                let icon_rc = rect(b.x + (b.w - 30.0) * 0.5, b.y + 8.0, 30.0, 30.0);
+                if let Some(ref bmp) = b.bitmap {
+                    p.image_fit(bmp, icon_rc, 1.0);
+                } else if let Some(ic) = b.icon {
+                    p.icon(ic, icon_rc, 22.0, pal.accent);
+                }
+                let font_sz = if b.label.len() > 22 { 9.5 } else { 10.6 };
+                p.text(
+                    &b.label,
+                    rect(b.x + 4.0, b.y + 41.0, b.w - 8.0, b.h - 45.0),
+                    TextStyle {
+                        size: font_sz,
+                        weight: 600,
+                        align: Align::Center,
+                        color: pal.text,
+                        wrap: true,
+                    },
+                );
+                continue;
+            }
+
             if b.label.is_empty() {
                 if let Some(ic) = b.icon {
-                    p.icon(ic, r, 14.0, if b.active { pal.accent } else { fg });
+                    p.icon(ic, r, 14.0, if b.active { pal.accent } else { pal.text });
                 }
             } else if !b.sub.is_empty() && b.h >= 46.0 {
-                // Card with icon + title + subtitle
                 let tx = if let Some(ic) = b.icon {
                     p.icon(ic, rect(b.x + 8.0, b.y, 26.0, b.h), 15.0, if b.active { pal.accent } else { pal.text });
                     b.x + 38.0
                 } else {
                     b.x + 12.0
                 };
-                p.text(
-                    &b.label,
-                    rect(tx, b.y + 7.0, b.x + b.w - tx - 8.0, 20.0),
-                    TextStyle { size: 12.5, weight: 600, align: Align::Left, color: fg, wrap: false },
-                );
-                p.text(
-                    &b.sub,
-                    rect(tx, b.y + 27.0, b.x + b.w - tx - 8.0, 18.0),
-                    TextStyle { size: 10.5, weight: 500, align: Align::Left, color: pal.dim, wrap: false },
-                );
+                p.text(&b.label, rect(tx, b.y + 7.0, b.x + b.w - tx - 8.0, 20.0), TextStyle { size: 12.5, weight: 600, align: Align::Left, color: pal.text, wrap: false });
+                p.text(&b.sub, rect(tx, b.y + 27.0, b.x + b.w - tx - 8.0, 18.0), TextStyle { size: 10.5, weight: 500, align: Align::Left, color: pal.dim, wrap: false });
             } else if !b.sub.is_empty() {
-                // Single-line list row with left icon + label + right badge
                 let tx = if let Some(ic) = b.icon {
                     p.icon(ic, rect(b.x + 8.0, b.y, 22.0, b.h), 12.5, pal.accent);
                     b.x + 32.0
                 } else {
                     b.x + 10.0
                 };
-                p.text(
-                    &b.label,
-                    rect(tx, b.y, b.w - (tx - b.x) - 66.0, b.h),
-                    TextStyle { size: 11.5, weight: 500, align: Align::Left, color: fg, wrap: false },
-                );
-                p.text(
-                    &b.sub,
-                    rect(b.x + b.w - 64.0, b.y, 56.0, b.h),
-                    TextStyle { size: 10.5, weight: 600, align: Align::Right, color: pal.accent, wrap: false },
-                );
+                p.text(&b.label, rect(tx, b.y, b.w - (tx - b.x) - 66.0, b.h), TextStyle { size: 11.5, weight: 500, align: Align::Left, color: pal.text, wrap: false });
+                p.text(&b.sub, rect(b.x + b.w - 64.0, b.y, 56.0, b.h), TextStyle { size: 10.5, weight: 600, align: Align::Right, color: pal.accent, wrap: false });
             } else if b.h >= 48.0 && b.icon.is_some() {
-                // Quick Tile (icon centered above label)
                 if let Some(ic) = b.icon {
-                    p.icon(ic, rect(b.x, b.y + 6.0, b.w, 24.0), 15.0, if b.active { pal.accent } else { fg });
+                    p.icon(ic, rect(b.x, b.y + 5.0, b.w, 24.0), 14.5, if b.active { pal.accent } else { pal.text });
                 }
-                p.text(
-                    &b.label,
-                    rect(b.x + 4.0, b.y + 30.0, b.w - 8.0, 20.0),
-                    TextStyle { size: 10.5, weight: 600, align: Align::Center, color: if b.active { pal.text } else { pal.dim }, wrap: false },
-                );
+                p.text(&b.label, rect(b.x + 4.0, b.y + 28.0, b.w - 8.0, 20.0), TextStyle { size: 10.5, weight: 600, align: Align::Center, color: if b.active { pal.text } else { pal.dim }, wrap: false });
             } else if let Some(ic) = b.icon {
-                // Compact pill with left icon + label
                 p.icon(ic, rect(b.x + 8.0, b.y, 20.0, b.h), 12.5, if b.active { pal.accent } else { pal.dim });
-                p.text(
-                    &b.label,
-                    rect(b.x + 30.0, b.y, b.w - 36.0, b.h),
-                    TextStyle { size: 11.5, weight: 600, align: Align::Left, color: fg, wrap: false },
-                );
+                p.text(&b.label, rect(b.x + 30.0, b.y, b.w - 36.0, b.h), TextStyle { size: 11.5, weight: 600, align: Align::Left, color: pal.text, wrap: false });
             } else {
-                p.text(
-                    &b.label,
-                    r,
-                    TextStyle { size: 11.5, weight: 600, align: Align::Center, color: fg, wrap: false },
-                );
+                p.text(&b.label, r, TextStyle { size: 11.5, weight: 600, align: Align::Center, color: pal.text, wrap: false });
             }
         }
 
         if let Some(ref msg) = st.toast {
-            p.fill(rect(18.0, h - 30.0, w - 36.0, 20.0), 6.0, pal.accent.alpha(0.25));
-            p.text(msg, rect(22.0, h - 30.0, w - 44.0, 20.0), TextStyle { size: 10.5, weight: 600, align: Align::Center, color: pal.text, wrap: false });
+            p.fill(rect(18.0, h - 28.0, w - 36.0, 20.0), 6.0, pal.accent.alpha(0.28));
+            p.text(msg, rect(22.0, h - 28.0, w - 44.0, 20.0), TextStyle { size: 10.5, weight: 600, align: Align::Center, color: pal.text, wrap: false });
         }
     });
 }
 
+fn paint_quick_sliders(p: &mut Painter, st: &PopState, pal: Palette) {
+    for sl in &st.sliders {
+        let card = rect(sl.x, sl.y, sl.w, sl.h);
+        p.fill(card, 12.0, pal.card);
+        p.stroke(card, 12.0, 1.0, pal.line);
+
+        // Top row: crisp icon + label + percentage (never overlaps the slider knob!)
+        p.icon(sl.icon, rect(sl.x + 9.0, sl.y + 4.0, 18.0, 18.0), 12.5, pal.accent);
+        p.text(
+            &sl.label,
+            rect(sl.x + 31.0, sl.y + 3.0, sl.w - 82.0, 20.0),
+            TextStyle { size: 11.2, weight: 600, align: Align::Left, color: pal.text, wrap: false },
+        );
+        p.text(
+            &format!("{}%", sl.pct),
+            rect(sl.x + sl.w - 50.0, sl.y + 3.0, 38.0, 20.0),
+            TextStyle { size: 11.2, weight: 700, align: Align::Right, color: pal.text, wrap: false },
+        );
+
+        // Bottom row: sleek full-width frosted track + accent fill + white crystal knob
+        let tx = sl.x + 12.0;
+        let tw = sl.w - 24.0;
+        let ty = sl.y + 28.0;
+        p.fill(rect(tx, ty, tw, 7.0), 3.5, pal.track);
+        let fill_w = (tw * (sl.pct as f32 / 100.0)).max(8.0);
+        p.fill_gradient(
+            rect(tx, ty, fill_w, 7.0),
+            3.5,
+            &[(0.0, pal.accent.alpha(0.75)), (1.0, pal.accent)],
+            true,
+        );
+        let kx = (tx + fill_w).clamp(tx + 6.0, tx + tw - 6.0);
+        p.circle(kx, ty + 3.5, 6.2, Color::WHITE);
+    }
+}
+
 fn paint_memory(p: &mut Painter, st: &PopState, pal: Palette, w: f32) {
     p.text("Memory", rect(18.0, 14.0, 120.0, 24.0), TextStyle { size: 14.0, weight: 700, align: Align::Left, color: pal.text, wrap: false });
-    p.text(
-        &format!("{:.1} GB / {:.1} GB", st.data.stats.ram_used_gb, st.data.stats.ram_total_gb),
-        rect(120.0, 14.0, w - 138.0, 24.0),
-        TextStyle { size: 11.5, weight: 600, align: Align::Right, color: pal.dim, wrap: false },
-    );
+    p.text(&format!("{:.1} GB / {:.1} GB", st.data.stats.ram_used_gb, st.data.stats.ram_total_gb), rect(120.0, 14.0, w - 138.0, 24.0), TextStyle { size: 11.5, weight: 600, align: Align::Right, color: pal.dim, wrap: false });
 
     let frac = (st.data.stats.ram_percent as f32 / 100.0).clamp(0.0, 1.0);
     let col = if st.data.stats.ram_percent >= 85 { pal.warn } else { pal.accent };
@@ -658,7 +635,7 @@ fn paint_memory(p: &mut Painter, st: &PopState, pal: Palette, w: f32) {
     for (i, proc) in st.data.top_ram.iter().take(6).enumerate() {
         let y = 136.0 + i as f32 * 25.0;
         let bar_w = ((w - 36.0) * (proc.mem_mb / max_mb)).clamp(12.0, w - 36.0);
-        p.fill(rect(18.0, y + 1.0, bar_w, 21.0), 6.0, pal.accent.alpha(0.11));
+        p.fill(rect(18.0, y + 1.0, bar_w, 21.0), 6.0, pal.accent.alpha(0.14));
         p.text(&proc.name, rect(24.0, y, w - 110.0, 23.0), TextStyle { size: 12.0, weight: 500, align: Align::Left, color: pal.text, wrap: false });
         let lbl = if proc.mem_mb >= 1024.0 { format!("{:.1} GB", proc.mem_mb / 1024.0) } else { format!("{:.0} MB", proc.mem_mb) };
         p.text(&lbl, rect(w - 92.0, y, 72.0, 23.0), TextStyle { size: 11.5, weight: 600, align: Align::Right, color: pal.dim, wrap: false });
@@ -677,7 +654,7 @@ fn paint_processor(p: &mut Painter, st: &PopState, pal: Palette, w: f32) {
     for (i, proc) in st.data.top_cpu.iter().take(6).enumerate() {
         let y = 136.0 + i as f32 * 25.0;
         let bar_w = ((w - 36.0) * (proc.cpu_pct / max_cpu)).clamp(8.0, w - 36.0);
-        p.fill(rect(18.0, y + 1.0, bar_w, 21.0), 6.0, pal.accent.alpha(0.11));
+        p.fill(rect(18.0, y + 1.0, bar_w, 21.0), 6.0, pal.accent.alpha(0.14));
         p.text(&proc.name, rect(24.0, y, w - 96.0, 23.0), TextStyle { size: 12.0, weight: 500, align: Align::Left, color: pal.text, wrap: false });
         p.text(&format!("{:.1}%", proc.cpu_pct), rect(w - 82.0, y, 62.0, 23.0), TextStyle { size: 11.5, weight: 600, align: Align::Right, color: pal.dim, wrap: false });
     }
@@ -706,25 +683,23 @@ fn paint_ai_limits(p: &mut Painter, st: &PopState, pal: Palette, w: f32) {
         for (wi, win) in acc.windows.iter().take(2).enumerate() {
             let wy = y + 32.0 + wi as f32 * 36.0;
             p.text(&win.label, rect(30.0, wy, 100.0, 18.0), TextStyle { size: 11.5, weight: 500, align: Align::Left, color: pal.dim, wrap: false });
-            p.text(
-                &format!("{}  {:.0}%", win.reset_text, win.left_pct),
-                rect(110.0, wy, w - 140.0, 18.0),
-                TextStyle { size: 11.5, weight: 600, align: Align::Right, color: pal.text, wrap: false },
-            );
+            p.text(&format!("{}  {:.0}%", win.reset_text, win.left_pct), rect(110.0, wy, w - 140.0, 18.0), TextStyle { size: 11.5, weight: 600, align: Align::Right, color: pal.text, wrap: false });
             let bx = 30.0;
             let bw = w - 60.0;
             p.fill(rect(bx, wy + 21.0, bw, 6.0), 3.0, pal.track);
             let fw = (bw * (win.left_pct / 100.0)).max(5.0);
             let bar_col = if win.left_pct <= 25.0 { pal.warn } else { pal.accent };
-            p.fill_gradient(
-                rect(bx, wy + 21.0, fw, 6.0),
-                3.0,
-                &[(0.0, bar_col.alpha(0.75)), (1.0, bar_col)],
-                true,
-            );
+            p.fill_gradient(rect(bx, wy + 21.0, fw, 6.0), 3.0, &[(0.0, bar_col.alpha(0.75)), (1.0, bar_col)], true);
         }
         y += card_h + 10.0;
     }
+}
+
+fn format_uptime(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 { format!("{h}h {m}m") } else if m > 0 { format!("{m}m {s}s") } else { format!("{s}s") }
 }
 
 fn paint_home(p: &mut Painter, st: &PopState, pal: Palette, w: f32, h: f32) {
@@ -740,30 +715,36 @@ fn paint_home(p: &mut Painter, st: &PopState, pal: Palette, w: f32, h: f32) {
     };
     p.text(&heading, rect(18.0, 14.0, w - 130.0, 26.0), TextStyle { size: 16.0, weight: 700, align: Align::Left, color: pal.text, wrap: false });
     p.text(&format!("{:02}:{:02}", lt.wHour, lt.wMinute), rect(w - 118.0, 14.0, 68.0, 26.0), TextStyle { size: 15.0, weight: 700, align: Align::Right, color: pal.text, wrap: false });
-    p.text(&format!("Disk C: {:.1} GB free • {}", st.data.disk.free_gb, st.data.cfg.active_profile), rect(18.0, 40.0, w - 36.0, 18.0), TextStyle { size: 11.0, weight: 500, align: Align::Left, color: pal.dim, wrap: false });
+    p.text(
+        &format!(
+            "Boot {} ms • Active {} • C: {:.1} GB free",
+            st.data.startup_ms,
+            format_uptime(st.data.uptime_secs),
+            st.data.disk.free_gb
+        ),
+        rect(18.0, 42.0, w - 36.0, 18.0),
+        TextStyle { size: 10.8, weight: 600, align: Align::Left, color: pal.dim, wrap: false },
+    );
 
-    // Frosted Media Player card
-    let mcard = rect(18.0, 66.0, w - 36.0, 90.0);
+    let mcard = rect(18.0, 72.0, w - 36.0, 92.0);
     p.fill(mcard, 13.0, pal.card);
     p.stroke(mcard, 13.0, 1.0, pal.line);
     let (mt, ma) = match &st.data.media {
         Some(m) => (m.title.as_str(), if m.artist.is_empty() { "Now Playing" } else { m.artist.as_str() }),
         None => ("Media Player", "Press Play to control active audio"),
     };
-    p.text(mt, rect(28.0, 74.0, w - 56.0, 22.0), TextStyle { size: 13.0, weight: 700, align: Align::Left, color: pal.text, wrap: false });
-    p.text(ma, rect(28.0, 95.0, w - 56.0, 18.0), TextStyle { size: 11.0, weight: 500, align: Align::Left, color: pal.dim, wrap: false });
+    p.text(mt, rect(28.0, 80.0, w - 56.0, 22.0), TextStyle { size: 13.0, weight: 700, align: Align::Left, color: pal.text, wrap: false });
+    p.text(ma, rect(28.0, 101.0, w - 56.0, 18.0), TextStyle { size: 11.0, weight: 500, align: Align::Left, color: pal.dim, wrap: false });
 
-    // To-do rows when tab == 1
     if st.home_tab == 1 {
         for (i, td) in st.data.cfg.todos.iter().take(4).enumerate() {
-            let r = rect(18.0, 248.0 + i as f32 * 36.0, w - 36.0, 30.0);
+            let r = rect(18.0, 258.0 + i as f32 * 36.0, w - 36.0, 30.0);
             p.fill(r, 9.0, pal.card);
             p.circle(32.0, r.cy(), 3.5, pal.accent);
             p.text(td, rect(44.0, r.y, r.w - 34.0, r.h), TextStyle { size: 12.0, weight: 500, align: Align::Left, color: pal.text, wrap: false });
         }
     }
 
-    // Mini Week Calendar card at bottom
     let ccard = rect(18.0, h - 78.0, w - 36.0, 60.0);
     p.fill(ccard, 12.0, pal.card);
     p.stroke(ccard, 12.0, 1.0, pal.line);
@@ -783,38 +764,40 @@ fn paint_home(p: &mut Painter, st: &PopState, pal: Palette, w: f32, h: f32) {
 }
 
 fn paint_start(p: &mut Painter, st: &PopState, pal: Palette, w: f32, h: f32) {
-    p.text("Pinned & Quick Workflow", rect(20.0, 66.0, w - 40.0, 20.0), TextStyle { size: 11.5, weight: 600, align: Align::Left, color: pal.dim, wrap: false });
+    p.text(
+        &format!("Installed & Pinned Apps ({})", st.data.installed_apps.len().min(24)),
+        rect(20.0, 66.0, 320.0, 20.0),
+        TextStyle { size: 11.5, weight: 700, align: Align::Left, color: pal.dim, wrap: false },
+    );
+    p.text(
+        "All names & native icons shown",
+        rect(w - 240.0, 66.0, 220.0, 20.0),
+        TextStyle { size: 11.0, weight: 500, align: Align::Right, color: pal.faint, wrap: false },
+    );
 
-    // Bottom user divider & avatar
-    p.fill(rect(18.0, h - 54.0, w - 36.0, 1.0), 0.5, pal.line);
-    p.circle(32.0, h - 29.0, 13.0, pal.accent.alpha(0.26));
-    p.icon(IC_USER, rect(19.0, h - 42.0, 26.0, 26.0), 13.0, pal.accent);
+    p.fill(rect(20.0, h - 56.0, w - 40.0, 1.0), 0.5, pal.line);
+    p.circle(34.0, h - 31.0, 13.0, pal.accent.alpha(0.26));
+    p.icon(IC_USER, rect(21.0, h - 44.0, 26.0, 26.0), 13.0, pal.accent);
     let user_lbl = match st.data.cfg.user_name.as_str() {
         "" | "HP" | "User" | "Admin" | "Administrator" => "Glaze Workspace",
         name => name,
     };
-    p.text(user_lbl, rect(52.0, h - 42.0, 180.0, 26.0), TextStyle { size: 12.5, weight: 600, align: Align::Left, color: pal.text, wrap: false });
+    p.text(user_lbl, rect(54.0, h - 44.0, 200.0, 26.0), TextStyle { size: 12.5, weight: 600, align: Align::Left, color: pal.text, wrap: false });
 }
 
-fn paint_quick(p: &mut Painter, st: &PopState, pal: Palette, _w: f32) {
-    if let Some((vx, vy, vw, vh)) = st.vol_bar_rect {
-        let track = rect(vx, vy, vw, vh);
-        p.fill(track, vh * 0.5, pal.track);
-        p.stroke(track, vh * 0.5, 1.0, pal.line);
-        let fill_w = (vw * (st.data.audio.volume_percent as f32 / 100.0)).max(vh);
-        p.fill_gradient(
-            rect(vx, vy, fill_w, vh),
-            vh * 0.5,
-            &[(0.0, pal.accent.alpha(0.75)), (1.0, pal.accent)],
-            true,
-        );
-        p.circle(vx + fill_w - vh * 0.48, vy + vh * 0.5, vh * 0.32, Color::WHITE);
-        p.icon(if st.data.audio.muted { IC_MUTE } else { IC_VOL }, rect(vx + 10.0, vy, 22.0, vh), 14.0, pal.on_accent);
-        p.text(
-            &format!("{}%", st.data.audio.volume_percent),
-            rect(vx + vw - 52.0, vy, 40.0, vh),
-            TextStyle { size: 12.0, weight: 700, align: Align::Right, color: pal.text, wrap: false },
-        );
+fn apply_slider_drag(st: &mut PopState, sl: DragSlider, x: f32) {
+    match sl {
+        DragSlider::Volume(sx, sw) => {
+            let pct = (((x - sx) / sw) * 100.0).round().clamp(0.0, 100.0) as u32;
+            execute_action(st, PopAction::SetVolume(pct));
+        }
+        DragSlider::Brightness(idx, hmon, sx, sw) => {
+            let pct = (((x - sx) / sw) * 100.0).round().clamp(5.0, 100.0) as u32;
+            if let Some(d) = st.data.displays.get_mut(idx) {
+                d.brightness_pct = pct;
+            }
+            execute_action(st, PopAction::SetBrightness(hmon, pct));
+        }
     }
 }
 
@@ -857,12 +840,21 @@ fn execute_action(st: &mut PopState, act: PopAction) {
                 rebuild_hits(st);
             }
         }
+        PopAction::SetBrightness(hmon, pct) => {
+            let _ = brightness::set_monitor_brightness(hmon, pct);
+            rebuild_hits(st);
+        }
         PopAction::ToggleTheme => {
             let mut cfg = config_io::load_or_create_config();
-            cfg.glass.mode = match cfg.glass.mode {
-                ThemeMode::Dark | ThemeMode::AutoSystem => ThemeMode::Light,
-                ThemeMode::Light => ThemeMode::Dark,
-            };
+            let currently_light = matches!(cfg.glass.mode, ThemeMode::Light)
+                || matches!(cfg.glass.palette_preset, ColorPalettePreset::CrystalWhite);
+            if currently_light {
+                cfg.glass.mode = ThemeMode::Dark;
+                cfg.glass.palette_preset = ColorPalettePreset::ObsidianGlass;
+            } else {
+                cfg.glass.mode = ThemeMode::Light;
+                cfg.glass.palette_preset = ColorPalettePreset::CrystalWhite;
+            }
             let _ = config_io::save_config(&cfg);
             st.data.cfg = cfg;
             rebuild_hits(st);
@@ -875,8 +867,7 @@ fn execute_action(st: &mut PopState, act: PopAction) {
             rebuild_hits(st);
         }
         PopAction::Snap(zone) => {
-            let og = st.data.cfg.snap.outer_gap;
-            let ig = st.data.cfg.snap.inner_gap;
+            let (og, ig) = (st.data.cfg.snap.outer_gap, st.data.cfg.snap.inner_gap);
             unsafe { let _ = DestroyWindow(st.hwnd); }
             snap::snap_foreground_window(zone, og, ig);
         }
@@ -884,7 +875,13 @@ fn execute_action(st: &mut PopState, act: PopAction) {
             if let Some(txt) = clipboard::get_clipboard_text() {
                 let cleaned = smart_paste(&txt, mode);
                 let _ = clipboard::set_clipboard_text(&cleaned);
-                st.toast = Some(format!("Transformed clipboard ({mode:?})"));
+                st.toast = Some(format!("Clipboard transformed ({mode:?})"));
+            }
+        }
+        PopAction::PickColor => {
+            if let Some(hex) = eyedropper::pick_color_at_cursor() {
+                let _ = clipboard::set_clipboard_text(&hex);
+                st.toast = Some(format!("Picked {hex} -> copied to clipboard"));
             }
         }
         PopAction::OpenUri(uri) => {
@@ -951,13 +948,10 @@ unsafe extern "system" fn pop_proc(
                         st.tracking_mouse = true;
                     }
                     let (x, y) = st.surface.client_to_content(px, py);
-                    if st.dragging_vol {
-                        if let Some((vx, _, vw, _)) = st.vol_bar_rect {
-                            let pct = (((x - vx) / vw) * 100.0).round().clamp(0.0, 100.0) as u32;
-                            execute_action(st, PopAction::SetVolume(pct));
-                            paint_popover(st);
-                            return;
-                        }
+                    if let Some(drag) = st.dragging {
+                        apply_slider_drag(st, drag, x);
+                        paint_popover(st);
+                        return;
                     }
                     let hit = st.hits.iter().position(|b| x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
                     if hit != st.hovered {
@@ -985,15 +979,13 @@ unsafe extern "system" fn pop_proc(
             POP.with(|c| {
                 if let Some(st) = c.borrow_mut().as_mut() {
                     let (x, y) = st.surface.client_to_content(px, py);
-                    if let Some((vx, vy, vw, vh)) = st.vol_bar_rect {
-                        if x >= vx && x <= vx + vw && y >= vy && y <= vy + vh {
-                            st.dragging_vol = true;
-                            SetCapture(hwnd);
-                            let pct = (((x - vx) / vw) * 100.0).round().clamp(0.0, 100.0) as u32;
-                            execute_action(st, PopAction::SetVolume(pct));
-                            paint_popover(st);
-                            return;
-                        }
+                    let sl_hit = st.sliders.iter().find(|s| x >= s.x && x <= s.x + s.w && y >= s.y && y <= s.y + s.h).map(|s| s.kind);
+                    if let Some(drag) = sl_hit {
+                        st.dragging = Some(drag);
+                        SetCapture(hwnd);
+                        apply_slider_drag(st, drag, x);
+                        paint_popover(st);
+                        return;
                     }
                     let act = st.hits.iter().find(|b| x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h).map(|b| b.action.clone());
                     if let Some(a) = act {
@@ -1007,8 +999,7 @@ unsafe extern "system" fn pop_proc(
         WM_LBUTTONUP => {
             POP.with(|c| {
                 if let Some(st) = c.borrow_mut().as_mut() {
-                    if st.dragging_vol {
-                        st.dragging_vol = false;
+                    if st.dragging.take().is_some() {
                         let _ = ReleaseCapture();
                     }
                 }

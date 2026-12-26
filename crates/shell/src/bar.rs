@@ -6,27 +6,35 @@
 
 use crate::config_io;
 use crate::popovers::{self, PopoverData, PopoverKind};
+use crate::theme_palettes::{build_glaze_palette, paint_crystal_chrome};
 use crate::{clipboard_ui, palette_ui, studio};
 use smooth_compose::{Align, Backdrop, Gfx, Glass, GlassStyle, Layer, Shape, TextStyle};
 use smooth_motion::{Animated, Spring};
-use smooth_shapes::color::{rgb, Color, Palette};
+use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::rect;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use win10ui_core::config::{parse_hex_rgb, BackdropMode, Config, IslandId, ThemeMode};
+use win10ui_core::config::{
+    BackdropMode, BarScrollAction, Config, HoverAnimationStyle, IslandId, MonitorAppFilter,
+};
 use win10ui_core::layout::{compute_bar_layout, BarLayout, IslandSize};
 use win10ui_core::snap::SnapZone;
 use win10ui_platform::{
     ai_limits::{self, AiAccount},
-    audio, custom_islands,
+    apps::{self, InstalledApp},
+    audio,
+    brightness::{self, DisplayBrightness},
+    custom_islands,
     disks::{self, DiskInfo, ProcEntry, ProcessSampler},
     fullscreen,
     icons::IconCache,
     media::{self, MediaNowPlaying},
-    monitors, probe,
+    monitors,
+    network::{self, NetworkSampler, NetworkSpeed},
+    probe,
     screenshot_stash::ScreenshotWatcher,
-    snap, stats, wallpaper,
+    snap, stats, taskbar, wallpaper,
     windows as win_enum,
 };
 use windows::core::{w, Interface};
@@ -82,6 +90,7 @@ const ICON_VOLUME: char = '\u{E767}';
 const ICON_MUTE: char = '\u{E74F}';
 const ICON_GEAR: char = '\u{E713}';
 const ICON_TIMER: char = '\u{E916}';
+const ICON_NET: char = '\u{E839}';
 const ICON_APP_FALLBACK: char = '\u{E737}';
 
 struct IslandSlot {
@@ -123,15 +132,21 @@ struct ShellState {
     palette: Palette,
     wallpaper_accent: Option<Color>,
     last_cfg_mtime: Option<std::time::SystemTime>,
+    started_at: Instant,
+    startup_ms: u64,
     overlays: Vec<MonitorOverlay>,
     sampler: stats::StatsSampler,
     proc_sampler: ProcessSampler,
+    net_sampler: NetworkSampler,
+    net_speed: NetworkSpeed,
     stats: stats::SystemStats,
     disk: DiskInfo,
     top_ram: Vec<ProcEntry>,
     top_cpu: Vec<ProcEntry>,
     cpu_history: Vec<f32>,
     ai_accounts: Vec<AiAccount>,
+    displays: Vec<DisplayBrightness>,
+    installed_apps: Vec<InstalledApp>,
     media: Option<MediaNowPlaying>,
     screenshots: ScreenshotWatcher,
     audio: audio::AudioState,
@@ -139,6 +154,7 @@ struct ShellState {
     icons: IconCache,
     custom_values: Vec<(String, String, bool)>,
     timer_end: Option<(Instant, String)>,
+    win_cycle_idx: usize,
     in_fullscreen_yield: bool,
     bar_hidden_for_game: bool,
     anim_timer_on: bool,
@@ -158,6 +174,34 @@ pub fn shared_gfx_and_palette() -> Option<(Rc<Gfx>, Palette, Config)> {
     })
 }
 
+pub fn session_telemetry() -> (u64, u64) {
+    STATE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|sh| (sh.startup_ms, sh.started_at.elapsed().as_secs()))
+            .unwrap_or((0, 0))
+    })
+}
+
+pub fn shutdown_all() {
+    popovers::close_popover();
+    palette_ui::close_palette();
+    studio::close_studio();
+    STATE.with(|cell| {
+        if let Some(sh) = cell.borrow().as_ref() {
+            for ov in &sh.overlays {
+                unsafe {
+                    let _ = DestroyWindow(ov.hwnd);
+                }
+            }
+        }
+    });
+    taskbar::restore_taskbar(None);
+    unsafe {
+        PostQuitMessage(0);
+    }
+}
+
 fn ensure_anim_timer(sh: &mut ShellState) {
     if !sh.anim_timer_on {
         if let Some(ov) = sh.overlays.first() {
@@ -171,9 +215,20 @@ fn ensure_anim_timer(sh: &mut ShellState) {
 
 fn retarget_dock_wave(ov: &mut MonitorOverlay, cfg: &Config) {
     let now = Instant::now();
-    let spring = active_spring(cfg).or(Some(Spring::new(26.0, 0.80)));
-    let peak = cfg.motion.hover_magnify.clamp(1.0, 1.35);
-    let neighbor = 1.0 + (peak - 1.0) * 0.45;
+    let spring = match cfg.motion.hover_style {
+        HoverAnimationStyle::Bounce => Some(Spring::new(24.0, 0.50)),
+        _ => active_spring(cfg).or(Some(Spring::new(26.0, 0.80))),
+    };
+    let peak = match cfg.motion.hover_style {
+        HoverAnimationStyle::Wave => cfg.motion.hover_magnify.clamp(1.0, 1.35),
+        HoverAnimationStyle::Bounce => (cfg.motion.hover_magnify * 1.06).clamp(1.05, 1.40),
+        HoverAnimationStyle::Lift => 1.12,
+        HoverAnimationStyle::Glow | HoverAnimationStyle::Minimal => 1.0,
+    };
+    let neighbor = match cfg.motion.hover_style {
+        HoverAnimationStyle::Wave | HoverAnimationStyle::Bounce => 1.0 + (peak - 1.0) * 0.45,
+        _ => 1.0,
+    };
     for (i, anim) in ov.icon_scales.iter_mut().enumerate() {
         let target = match ov.hovered_app_idx {
             Some(h) if h == i => peak,
@@ -195,6 +250,7 @@ fn retarget_island_glow(ov: &mut MonitorOverlay, cfg: &Config) {
 
 pub fn run_bar(
     cfg: Config,
+    startup_t0: Instant,
     try_mode: bool,
     open_studio: bool,
     studio_tab: studio::StudioTab,
@@ -223,15 +279,16 @@ pub fn run_bar(
         RegisterClassW(&wc);
 
         let wallpaper_accent = wallpaper::extract_wallpaper_accent();
-        let palette = build_palette(&cfg, wallpaper_accent);
+        let palette = build_glaze_palette(&cfg, wallpaper_accent);
 
         let mut sampler = stats::StatsSampler::default();
         let _ = sampler.sample();
         let mut proc_sampler = ProcessSampler::default();
         let _ = proc_sampler.sample_top();
-        std::thread::sleep(Duration::from_millis(140));
-        let st = sampler.sample();
-        let (top_ram, top_cpu) = proc_sampler.sample_top();
+        let mut net_sampler = NetworkSampler::default();
+        let _ = net_sampler.sample();
+
+        let sample_t0 = Instant::now();
         let disk = disks::sample_system_disk();
         let ai_accounts = if cfg.ai_limits.enabled {
             ai_limits::read_ai_limits(
@@ -246,6 +303,13 @@ pub fn run_bar(
         let screenshots = ScreenshotWatcher::new();
         let aud = audio::get_audio_state().unwrap_or_default();
         let wins = win_enum::list_windows();
+        let elapsed_ms = sample_t0.elapsed().as_millis() as u64;
+        if elapsed_ms < 85 {
+            std::thread::sleep(Duration::from_millis(85 - elapsed_ms));
+        }
+        let st = sampler.sample();
+        let (top_ram, top_cpu) = proc_sampler.sample_top();
+        let net_speed = net_sampler.sample();
         let mtime = std::fs::metadata(config_io::config_path())
             .ok()
             .and_then(|m| m.modified().ok());
@@ -276,15 +340,21 @@ pub fn run_bar(
             palette,
             wallpaper_accent,
             last_cfg_mtime: mtime,
+            started_at: Instant::now(),
+            startup_ms: 0,
             overlays,
             sampler,
             proc_sampler,
+            net_sampler,
+            net_speed,
             stats: st,
             disk,
             top_ram,
             top_cpu,
             cpu_history: vec![(st.cpu_percent / 100.0).clamp(0.05, 1.0); 20],
             ai_accounts,
+            displays: Vec::new(),
+            installed_apps: Vec::new(),
             media,
             screenshots,
             audio: aud,
@@ -292,6 +362,7 @@ pub fn run_bar(
             icons: IconCache::default(),
             custom_values: Vec::new(),
             timer_end: None,
+            win_cycle_idx: 0,
             in_fullscreen_yield: false,
             bar_hidden_for_game: false,
             anim_timer_on: false,
@@ -304,6 +375,12 @@ pub fn run_bar(
         for ov in &shell.overlays {
             let _ = ShowWindow(ov.hwnd, SW_SHOWNOACTIVATE);
         }
+        // Record true time-to-first-visible-bar BEFORE heavier Start Menu icon & DDC/CI hardware scans
+        shell.startup_ms = startup_t0.elapsed().as_millis() as u64;
+
+        // Now populate hardware DDC/CI monitor brightness and installed Start Menu apps + exact HICONs
+        shell.displays = brightness::query_all_monitors_brightness();
+        shell.installed_apps = apps::scan_installed_apps(24);
 
         STATE.with(|cell| *cell.borrow_mut() = Some(shell));
 
@@ -398,9 +475,13 @@ fn snapshot_popover_data(sh: &ShellState) -> PopoverData {
         top_cpu: sh.top_cpu.clone(),
         ai_accounts: sh.ai_accounts.clone(),
         audio: sh.audio,
+        displays: sh.displays.clone(),
+        installed_apps: sh.installed_apps.clone(),
         media: sh.media.clone(),
         screenshots: sh.screenshots.history.clone(),
         clipboard_items: clipboard_ui::snapshot_history(),
+        startup_ms: sh.startup_ms,
+        uptime_secs: sh.started_at.elapsed().as_secs(),
     }
 }
 
@@ -459,26 +540,33 @@ fn create_monitor_overlay(
     }
 }
 
-fn build_palette(cfg: &Config, wallpaper_accent: Option<Color>) -> Palette {
-    let dark = !matches!(cfg.glass.mode, ThemeMode::Light);
-    let accent_hex = cfg
-        .active_profile_ref()
-        .and_then(|p| p.accent_override.as_deref())
-        .or(cfg.glass.accent_override.as_deref());
-
-    let accent = if let Some(hex) = accent_hex {
-        parse_hex_rgb(hex)
-            .map(|(r, g, b)| Color { r, g, b, a: 1.0 })
-            .unwrap_or_else(|| rgb(0x38BDF8))
-    } else if cfg.glass.use_wallpaper_palette {
-        wallpaper_accent.unwrap_or_else(|| rgb(0x38BDF8))
-    } else {
-        rgb(0x38BDF8)
+fn filter_windows_for_monitor<'a>(
+    wins: &'a [win_enum::AppWindow],
+    mon: &monitors::MonitorInfo,
+    mon_idx: usize,
+    cfg: &Config,
+) -> Vec<&'a win_enum::AppWindow> {
+    let pinned = cfg.monitor_pinned.get(&mon_idx);
+    let matches_pinned = |w: &win_enum::AppWindow| -> bool {
+        pinned.is_some_and(|list| {
+            let pname = w.process_name.to_ascii_lowercase();
+            list.iter().any(|p| pname.contains(&p.to_ascii_lowercase()))
+        })
     };
-
-    let mut p = Palette::new(dark, accent, cfg.glass.tint_opacity);
-    p.rim = p.rim.alpha(cfg.glass.rim_opacity.clamp(0.0, 1.0));
-    p
+    match cfg.geometry.monitor_app_filter {
+        MonitorAppFilter::AllMonitors => wins.iter().collect(),
+        MonitorAppFilter::ThisMonitorOnly => wins
+            .iter()
+            .filter(|w| w.monitor_handle == mon.handle || matches_pinned(w))
+            .collect(),
+        MonitorAppFilter::PrimaryOnly => {
+            if mon.is_primary {
+                wins.iter().collect()
+            } else {
+                wins.iter().filter(|w| matches_pinned(w)).collect()
+            }
+        }
+    }
 }
 
 fn active_spring(cfg: &Config) -> Option<Spring> {
@@ -500,8 +588,9 @@ fn compute_island_sizes(
             IslandId::Disks => 112.0,
             IslandId::Memory => 122.0,
             IslandId::Processor => 104.0,
+            IslandId::Network => 102.0,
             IslandId::Clock => if cfg.show_seconds { 142.0 } else { 118.0 },
-            IslandId::Pill => 210.0,
+            IslandId::Pill => 214.0,
             IslandId::Start => cfg.geometry.height,
             IslandId::Apps => (44.0 + app_slots as f32 * icon_pitch + 14.0).min(490.0),
             IslandId::Stats => 190.0,
@@ -523,10 +612,9 @@ fn compute_island_sizes(
 }
 
 fn rebuild_all_overlays(sh: &mut ShellState, animate: bool) {
-    sh.palette = build_palette(&sh.cfg, sh.wallpaper_accent);
+    sh.palette = build_glaze_palette(&sh.cfg, sh.wallpaper_accent);
     sh.gfx.shared.set_family(&sh.cfg.glass.font_family);
     let spring = if animate { active_spring(&sh.cfg) } else { None };
-    let sizes = compute_island_sizes(&sh.cfg, sh.windows.len(), sh.ai_accounts.len(), &sh.custom_values);
     let backdrop = match sh.cfg.glass.backdrop {
         BackdropMode::Solid => Backdrop::Solid,
         _ => Backdrop::Live,
@@ -534,8 +622,10 @@ fn rebuild_all_overlays(sh: &mut ShellState, animate: bool) {
 
     for idx in 0..sh.overlays.len() {
         let mon = sh.overlays[idx].monitor.clone();
+        let mon_win_count = filter_windows_for_monitor(&sh.windows, &mon, idx, &sh.cfg).len();
+        let sizes = compute_island_sizes(&sh.cfg, mon_win_count, sh.ai_accounts.len(), &sh.custom_values);
         let scale = mon.rect.scale;
-        let try_offset = if sh.try_mode { 46.0 } else { 0.0 };
+        let try_offset = if sh.try_mode || !sh.cfg.replace_taskbar { 46.0 } else { 0.0 };
         let layout: BarLayout = compute_bar_layout(mon.rect, &sh.cfg.geometry, &sizes, try_offset);
 
         let pad_dip = 44.0f32;
@@ -616,11 +706,13 @@ fn repaint_all_overlays(sh: &mut ShellState) {
     let pal = sh.palette;
     let icon_size = sh.cfg.geometry.icon_size;
     let ui_scale = sh.cfg.glass.ui_scale;
+    let frost = sh.cfg.glass.white_glass_frost;
+    let hover_style = sh.cfg.motion.hover_style;
 
-    let shown_wins: Vec<(win_enum::AppWindow, Option<Rc<smooth_compose::Bitmap>>)> = sh
+    // Pre-fetch window icons so each monitor can filter cleanly without borrowing `sh.icons` inside the loop
+    let all_wins: Vec<(win_enum::AppWindow, Option<Rc<smooth_compose::Bitmap>>)> = sh
         .windows
         .iter()
-        .take(10)
         .map(|w| {
             let bmp = sh.icons.get_for_window(w.hwnd, &w.process_name);
             (w.clone(), bmp)
@@ -628,8 +720,25 @@ fn repaint_all_overlays(sh: &mut ShellState) {
         .collect();
 
     let now = Instant::now();
-    for ov in &mut sh.overlays {
+    for (mon_idx, ov) in sh.overlays.iter_mut().enumerate() {
         let scale = ov.monitor.rect.scale;
+        let pinned = sh.cfg.monitor_pinned.get(&mon_idx);
+        let shown_wins: Vec<&(win_enum::AppWindow, Option<Rc<smooth_compose::Bitmap>>)> = all_wins
+            .iter()
+            .filter(|(w, _)| {
+                let matches_pin = pinned.is_some_and(|list| {
+                    let pn = w.process_name.to_ascii_lowercase();
+                    list.iter().any(|p| pn.contains(&p.to_ascii_lowercase()))
+                });
+                match sh.cfg.geometry.monitor_app_filter {
+                    MonitorAppFilter::AllMonitors => true,
+                    MonitorAppFilter::ThisMonitorOnly => w.monitor_handle == ov.monitor.handle || matches_pin,
+                    MonitorAppFilter::PrimaryOnly => ov.monitor.is_primary || matches_pin,
+                }
+            })
+            .take(10)
+            .collect();
+
         let hov_app_title = ov
             .hovered_app_idx
             .and_then(|i| shown_wins.get(i))
@@ -637,7 +746,7 @@ fn repaint_all_overlays(sh: &mut ShellState) {
         let hov_app_idx = ov.hovered_app_idx;
         let hov_island = ov.hovered_idx;
         let glows: Vec<f32> = ov.island_glow.iter().map(|a| a.value(now).clamp(0.0, 1.0)).collect();
-        let scales: [f32; 10] = std::array::from_fn(|i| ov.icon_scales[i].value(now).clamp(1.0, 1.38));
+        let scales: [f32; 10] = std::array::from_fn(|i| ov.icon_scales[i].value(now).clamp(1.0, 1.42));
 
         ov.app_hits.clear();
 
@@ -666,27 +775,25 @@ fn repaint_all_overlays(sh: &mut ShellState) {
             }
 
             let _ = slot.layer.paint(w, h, scale, |p| {
-                // Specular top glass sheen on every island for rich glassmorphism depth
-                p.fill_gradient(
-                    rect(0.0, 0.0, w, h * 0.55),
-                    sh.cfg.geometry.corner_radius,
-                    &[
-                        (0.0, Color::WHITE.alpha(if pal.dark { 0.085 } else { 0.38 })),
-                        (1.0, Color::WHITE.alpha(0.0)),
-                    ],
-                    false,
-                );
+                // Glaze v2.0 signature Frosted Crystal Prism sheen + white crystal rim + top accent hair-line
+                paint_crystal_chrome(p, w, h, sh.cfg.geometry.corner_radius, pal, frost);
+
                 if glow_t > 0.01 {
+                    let (fill_a, stroke_a) = match hover_style {
+                        HoverAnimationStyle::Glow => (0.18, 0.72),
+                        HoverAnimationStyle::Minimal => (0.06, 0.22),
+                        _ => (0.11, 0.42),
+                    };
                     p.fill(
                         rect(0.0, 0.0, w, h),
                         sh.cfg.geometry.corner_radius,
-                        pal.accent.alpha(0.11 * glow_t),
+                        pal.accent.alpha(fill_a * glow_t),
                     );
                     p.stroke(
                         rect(0.0, 0.0, w, h),
                         sh.cfg.geometry.corner_radius,
-                        1.0,
-                        pal.accent.alpha(0.38 * glow_t),
+                        1.1,
+                        pal.accent.alpha(stroke_a * glow_t),
                     );
                 }
 
@@ -729,6 +836,15 @@ fn repaint_all_overlays(sh: &mut ShellState) {
                             TextStyle { size: 11.5 * ui_scale, weight: 600, align: Align::Left, color: pal.text, wrap: false },
                         );
                         p.chart(rect(46.0, 11.0, w - 58.0, h - 22.0), &sh.cpu_history, 1.8, pal.accent, true);
+                    }
+                    IslandId::Network => {
+                        let active = sh.net_speed.down_kbps > 50.0 || sh.net_speed.up_kbps > 50.0;
+                        p.icon(ICON_NET, rect(9.0, 0.0, 20.0, h), 12.5, if active { pal.accent } else { pal.dim });
+                        p.text(
+                            &network::format_speed(sh.net_speed.down_kbps),
+                            rect(30.0, 0.0, w - 36.0, h),
+                            TextStyle { size: 11.2 * ui_scale, weight: 600, align: Align::Left, color: pal.text, wrap: false },
+                        );
                     }
                     IslandId::Clock => {
                         p.text(
@@ -781,10 +897,10 @@ fn repaint_all_overlays(sh: &mut ShellState) {
                                 TextStyle { size: 10.0 * ui_scale, weight: 500, align: Align::Left, color: pal.dim, wrap: false },
                             );
                         } else {
-                            p.circle(18.0, h * 0.5, 3.5, pal.accent);
+                            p.circle(18.0, h * 0.5, 3.8, pal.accent);
                             p.text(
-                                &format!("{}  •  Home Panel", sh.cfg.active_profile),
-                                rect(28.0, 0.0, w - 38.0, h),
+                                &format!("Glaze  •  {}", sh.cfg.active_profile),
+                                rect(29.0, 0.0, w - 38.0, h),
                                 TextStyle { size: 12.0 * ui_scale, weight: 600, align: Align::Left, color: pal.text, wrap: false },
                             );
                         }
@@ -806,8 +922,16 @@ fn repaint_all_overlays(sh: &mut ShellState) {
                                 let cy = h * 0.5;
                                 let item_hov = is_hov && hov_app_idx == Some(i);
                                 let wave = scales.get(i).copied().unwrap_or(1.0);
-                                let draw_sz = (icon_size * wave).min(h - 6.0);
-                                let y_lift = (wave - 1.0) * 14.0;
+                                let draw_sz = match hover_style {
+                                    HoverAnimationStyle::Lift | HoverAnimationStyle::Glow | HoverAnimationStyle::Minimal => icon_size.min(h - 6.0),
+                                    _ => (icon_size * wave).min(h - 6.0),
+                                };
+                                let y_lift = match hover_style {
+                                    HoverAnimationStyle::Bounce => (wave - 1.0) * 20.0,
+                                    HoverAnimationStyle::Lift => (wave - 1.0) * 28.0,
+                                    HoverAnimationStyle::Glow | HoverAnimationStyle::Minimal => 0.0,
+                                    HoverAnimationStyle::Wave => (wave - 1.0) * 14.0,
+                                };
 
                                 if win.is_foreground || item_hov {
                                     let bg = if win.is_foreground { pal.accent.alpha(0.22) } else { pal.card };
@@ -968,6 +1092,7 @@ fn handle_tick(sh: &mut ShellState) {
             }
             sh.screenshots.poll();
             sh.stats = sh.sampler.sample();
+            sh.net_speed = sh.net_sampler.sample();
             if sh.cpu_history.len() >= 20 {
                 sh.cpu_history.remove(0);
             }
@@ -990,10 +1115,11 @@ fn handle_tick(sh: &mut ShellState) {
                 }
             }
 
-            // Refresh heavier metrics (top processes, disk, AI limits) every 6s
+            // Refresh heavier metrics (top processes, disk, AI limits, display brightness) every 6s
             if sh.last_very_slow_poll.elapsed() >= Duration::from_secs(6) {
                 sh.last_very_slow_poll = Instant::now();
                 sh.disk = disks::sample_system_disk();
+                sh.displays = brightness::query_all_monitors_brightness();
                 let (ram, cpu) = sh.proc_sampler.sample_top();
                 sh.top_ram = ram;
                 sh.top_cpu = cpu;
@@ -1074,7 +1200,19 @@ unsafe extern "system" fn wnd_proc(
                             }
                             if let Some(new_i) = hit {
                                 if let Some(s) = ov.slots.get(new_i) {
-                                    let _ = s.glass.lift(-4.0 * scale, spring);
+                                    let lift_dip = match cfg_clone.motion.hover_style {
+                                        HoverAnimationStyle::Bounce => -6.5,
+                                        HoverAnimationStyle::Lift => -5.5,
+                                        HoverAnimationStyle::Wave => -4.0,
+                                        HoverAnimationStyle::Glow | HoverAnimationStyle::Minimal => 0.0,
+                                    };
+                                    let lift_spring = match cfg_clone.motion.hover_style {
+                                        HoverAnimationStyle::Bounce => Some(Spring::new(24.0, 0.50)),
+                                        _ => spring,
+                                    };
+                                    if lift_dip != 0.0 {
+                                        let _ = s.glass.lift(lift_dip * scale, lift_spring);
+                                    }
                                 }
                             }
                             ov.hovered_idx = hit;
@@ -1180,7 +1318,7 @@ unsafe extern "system" fn wnd_proc(
                         let pal = sh.palette;
                         match id {
                             IslandId::Memory | IslandId::Disks => popovers::toggle_popover(&gfx, pal, PopoverKind::Memory, ax, ay, ml, mr, scale, true, data),
-                            IslandId::Processor | IslandId::Stats => popovers::toggle_popover(&gfx, pal, PopoverKind::Processor, ax, ay, ml, mr, scale, true, data),
+                            IslandId::Processor | IslandId::Stats | IslandId::Network => popovers::toggle_popover(&gfx, pal, PopoverKind::Processor, ax, ay, ml, mr, scale, true, data),
                             IslandId::AiLimits => popovers::toggle_popover(&gfx, pal, PopoverKind::AiLimits, ax, ay, ml, mr, scale, true, data),
                             IslandId::Pill | IslandId::Clock => popovers::toggle_popover(&gfx, pal, PopoverKind::HomePanel, ax, ay, ml, mr, scale, true, data),
                             IslandId::Start => popovers::toggle_popover(&gfx, pal, PopoverKind::StartSearch, ax, ay, ml, mr, scale, true, data),
@@ -1228,9 +1366,47 @@ unsafe extern "system" fn wnd_proc(
             let step = if delta > 0 { 5 } else { -5 };
             STATE.with(|cell| {
                 if let Some(sh) = cell.borrow_mut().as_mut() {
-                    if let Some(a) = audio::adjust_volume(step) {
-                        sh.audio = a;
-                        repaint_all_overlays(sh);
+                    match sh.cfg.geometry.scroll_action {
+                        BarScrollAction::Volume => {
+                            if let Some(a) = audio::adjust_volume(step) {
+                                sh.audio = a;
+                                repaint_all_overlays(sh);
+                            }
+                        }
+                        BarScrollAction::Brightness => {
+                            let hmon = sh
+                                .overlays
+                                .iter()
+                                .find(|o| o.hwnd == hwnd)
+                                .map(|o| o.monitor.handle);
+                            if let Some(hm) = hmon {
+                                if let Some(d) = sh.displays.iter_mut().find(|d| d.hmon == hm) {
+                                    let next = (d.brightness_pct as i32 + step).clamp(5, 100) as u32;
+                                    d.brightness_pct = next;
+                                    let _ = brightness::set_monitor_brightness(hm, next);
+                                    repaint_all_overlays(sh);
+                                }
+                            }
+                        }
+                        BarScrollAction::SwitchWindows => {
+                            let mon_idx = sh.overlays.iter().position(|o| o.hwnd == hwnd).unwrap_or(0);
+                            let mon = sh.overlays[mon_idx].monitor.clone();
+                            let wins = filter_windows_for_monitor(&sh.windows, &mon, mon_idx, &sh.cfg);
+                            if !wins.is_empty() {
+                                if delta > 0 {
+                                    sh.win_cycle_idx = (sh.win_cycle_idx + 1) % wins.len();
+                                } else {
+                                    sh.win_cycle_idx = (sh.win_cycle_idx + wins.len() - 1) % wins.len();
+                                }
+                                let target_hwnd = wins[sh.win_cycle_idx].hwnd;
+                                win_enum::focus_or_toggle(target_hwnd);
+                            }
+                        }
+                        BarScrollAction::CycleProfile => {
+                            sh.cfg.cycle_profile();
+                            let _ = config_io::save_config(&sh.cfg);
+                            rebuild_all_overlays(sh, true);
+                        }
                     }
                 }
             });

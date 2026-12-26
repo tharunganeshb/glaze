@@ -1,9 +1,15 @@
 @echo off
-cd /d "%~dp0"
-if exist "dist\glaze.exe" (
-    start "" "dist\glaze.exe" --try
-) else if exist "target\release\win10-better-ui.exe" (
-    start "" "target\release\win10-better-ui.exe" --try
-) else (
-    start "" "target\fast\win10-better-ui.exe" --try
+title Glaze v2.0.0 — Replace Windows Taskbar
+setlocal
+set "EXE=%~dp0dist\glaze.exe"
+if not exist "%EXE%" set "EXE=%~dp0glaze.exe"
+if not exist "%EXE%" set "EXE=%~dp0target\release\win10-better-ui.exe"
+if not exist "%EXE%" (
+    echo [ERROR] glaze.exe not found next to this script or in dist\.
+    pause
+    exit /b 1
 )
+echo Launching Glaze v2.0.0 (replacing Windows taskbar with automatic watchdog guard)...
+echo Tip: Right-click the bar or press Win+Alt+E -> Safety ^& About -> Quit Glaze to restore your taskbar anytime.
+start "" "%EXE%"
+endlocal

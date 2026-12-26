@@ -2,14 +2,18 @@
 
 pub mod acrylic;
 pub mod ai_limits;
+pub mod apps;
 pub mod audio;
+pub mod brightness;
 pub mod clipboard;
 pub mod custom_islands;
 pub mod disks;
+pub mod eyedropper;
 pub mod fullscreen;
 pub mod icons;
 pub mod media;
 pub mod monitors;
+pub mod network;
 pub mod probe;
 pub mod screenshot_stash;
 pub mod snap;

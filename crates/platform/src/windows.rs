@@ -3,6 +3,7 @@
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::ProcessStatus::GetModuleBaseNameW;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -15,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[derive(Clone, Debug)]
 pub struct AppWindow {
     pub hwnd: isize,
+    pub monitor_handle: isize,
     pub title: String,
     pub process_name: String,
     pub is_foreground: bool,
@@ -61,9 +63,11 @@ unsafe extern "system" fn enum_win_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
     let process_name = process_base_name(pid).unwrap_or_else(|| "app.exe".to_string());
     let fg = GetForegroundWindow();
+    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
 
     out.push(AppWindow {
         hwnd: hwnd.0 as isize,
+        monitor_handle: hmon.0 as isize,
         title,
         process_name,
         is_foreground: fg == hwnd,

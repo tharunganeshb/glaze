@@ -60,12 +60,56 @@ pub enum MotionPreset {
     Custom,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HoverAnimationStyle {
+    #[default]
+    Wave,
+    Bounce,
+    Glow,
+    Lift,
+    Minimal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BarScrollAction {
+    #[default]
+    Volume,
+    Brightness,
+    SwitchWindows,
+    CycleProfile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorAppFilter {
+    #[default]
+    AllMonitors,
+    ThisMonitorOnly,
+    PrimaryOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorPalettePreset {
+    #[default]
+    CrystalWhite,
+    ObsidianGlass,
+    AuroraSlate,
+    RoseQuartz,
+    EmeraldMist,
+    AmberDusk,
+    AutoWallpaper,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IslandId {
     Disks,
     Memory,
     Processor,
+    Network,
     Start,
     Apps,
     Pill,
@@ -96,6 +140,10 @@ pub struct BarGeometry {
     pub padding_x: f32,
     /// Show bar on every monitor or primary only.
     pub all_monitors: bool,
+    /// Per-monitor window filtering (All / This monitor only / Primary only).
+    pub monitor_app_filter: MonitorAppFilter,
+    /// Action when scrolling mouse wheel over the bar.
+    pub scroll_action: BarScrollAction,
     pub auto_hide: AutoHideMode,
     /// Auto-hide reveal edge thickness in pixels.
     pub reveal_zone_px: f32,
@@ -112,6 +160,8 @@ impl Default for BarGeometry {
             icon_size: 28.0,
             padding_x: 12.0,
             all_monitors: true,
+            monitor_app_filter: MonitorAppFilter::AllMonitors,
+            scroll_action: BarScrollAction::Volume,
             auto_hide: AutoHideMode::Never,
             reveal_zone_px: 4.0,
         }
@@ -134,11 +184,14 @@ impl BarGeometry {
 #[serde(default)]
 pub struct GlassTheme {
     pub mode: ThemeMode,
+    pub palette_preset: ColorPalettePreset,
     pub backdrop: BackdropMode,
     /// Blur sigma in logical pixels (0..=48).
     pub blur_radius: f32,
     /// Glass tint opacity (0.05..=0.98).
     pub tint_opacity: f32,
+    /// Luminous white crystal frost sheen strength (0.0..=1.0).
+    pub white_glass_frost: f32,
     /// Glass rim/border opacity (0.0..=1.0).
     pub rim_opacity: f32,
     /// Glass rim thickness in logical pixels (0.0..=3.0).
@@ -161,9 +214,11 @@ impl Default for GlassTheme {
     fn default() -> Self {
         Self {
             mode: ThemeMode::Dark,
+            palette_preset: ColorPalettePreset::ObsidianGlass,
             backdrop: BackdropMode::Auto,
             blur_radius: 28.0,
-            tint_opacity: 0.58,
+            tint_opacity: 0.52,
+            white_glass_frost: 0.65,
             rim_opacity: 0.26,
             rim_thickness: 1.0,
             shadow_strength: 0.58,
@@ -180,6 +235,7 @@ impl GlassTheme {
     pub fn clamp(&mut self) {
         self.blur_radius = self.blur_radius.clamp(0.0, 48.0);
         self.tint_opacity = self.tint_opacity.clamp(0.05, 0.98);
+        self.white_glass_frost = self.white_glass_frost.clamp(0.0, 1.0);
         self.rim_opacity = self.rim_opacity.clamp(0.0, 1.0);
         self.rim_thickness = self.rim_thickness.clamp(0.0, 3.0);
         self.shadow_strength = self.shadow_strength.clamp(0.0, 1.0);
@@ -191,6 +247,7 @@ impl GlassTheme {
 #[serde(default)]
 pub struct MotionConfig {
     pub preset: MotionPreset,
+    pub hover_style: HoverAnimationStyle,
     /// Undamped angular frequency (rad/s), clamped 8.0..=45.0.
     pub spring_omega: f32,
     /// Damping ratio, clamped 0.45..=1.4.
@@ -207,6 +264,7 @@ impl Default for MotionConfig {
     fn default() -> Self {
         Self {
             preset: MotionPreset::Snappy,
+            hover_style: HoverAnimationStyle::Wave,
             spring_omega: 24.0,
             spring_zeta: 0.85,
             hover_magnify: 1.18,
@@ -446,6 +504,7 @@ impl Default for AiLimitsConfig {
 #[serde(default)]
 pub struct Config {
     pub user_name: String,
+    pub replace_taskbar: bool,
     pub file_manager_path: Option<String>,
     pub active_profile: String,
     pub geometry: BarGeometry,
@@ -457,6 +516,8 @@ pub struct Config {
     pub custom_islands: Vec<CustomIslandDef>,
     pub profiles: Vec<WorkspaceProfile>,
     pub pinned_apps: Vec<String>,
+    /// Per-monitor pinned apps: monitor index (0 = Primary, 1 = Secondary) -> list of exe names.
+    pub monitor_pinned: BTreeMap<usize, Vec<String>>,
     pub todos: Vec<String>,
     pub snap: SnapConfig,
     pub game_mode: GameModeConfig,
@@ -473,6 +534,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             user_name: std::env::var("USERNAME").unwrap_or_else(|_| "User".to_string()),
+            replace_taskbar: true,
             file_manager_path: None,
             active_profile: "Work".to_string(),
             geometry: BarGeometry::default(),
@@ -484,6 +546,7 @@ impl Default for Config {
                 IslandId::Disks,
                 IslandId::Memory,
                 IslandId::Processor,
+                IslandId::Network,
                 IslandId::Clock,
                 IslandId::Pill,
                 IslandId::Apps,
@@ -535,8 +598,9 @@ impl Default for Config {
                 "wt.exe".to_string(),
                 "notepad.exe".to_string(),
             ],
+            monitor_pinned: BTreeMap::new(),
             todos: vec![
-                "Review Windows 10 Better UI v0.4.0".to_string(),
+                "Explore Glaze v2.0 White Glassmorphism".to_string(),
             ],
             snap: SnapConfig::default(),
             game_mode: GameModeConfig::default(),
@@ -694,5 +758,29 @@ mod tests {
         assert!((g - 189.0 / 255.0).abs() < 1e-4);
         assert!((b - 248.0 / 255.0).abs() < 1e-4);
         assert!(parse_hex_rgb("bad").is_none());
+    }
+
+    #[test]
+    fn v2_palettes_hover_scroll_monitor_and_replace_default() {
+        let mut cfg = Config::default();
+        assert!(cfg.replace_taskbar);
+        cfg.glass.palette_preset = ColorPalettePreset::CrystalWhite;
+        cfg.glass.white_glass_frost = 1.5;
+        cfg.motion.hover_style = HoverAnimationStyle::Bounce;
+        cfg.geometry.scroll_action = BarScrollAction::Brightness;
+        cfg.geometry.monitor_app_filter = MonitorAppFilter::ThisMonitorOnly;
+        cfg.islands.push(IslandId::Network);
+        cfg.monitor_pinned.insert(1, vec!["brave.exe".into()]);
+        cfg.clamp();
+        assert_eq!(cfg.glass.white_glass_frost, 1.0);
+
+        let toml = cfg.to_toml().unwrap();
+        let back = Config::from_toml(&toml).unwrap();
+        assert_eq!(back.glass.palette_preset, ColorPalettePreset::CrystalWhite);
+        assert_eq!(back.motion.hover_style, HoverAnimationStyle::Bounce);
+        assert_eq!(back.geometry.scroll_action, BarScrollAction::Brightness);
+        assert_eq!(back.geometry.monitor_app_filter, MonitorAppFilter::ThisMonitorOnly);
+        assert!(back.islands.contains(&IslandId::Network));
+        assert_eq!(back.monitor_pinned.get(&1).unwrap(), &vec!["brave.exe".to_string()]);
     }
 }

@@ -80,7 +80,7 @@ pub fn parse_command(input: &str, custom_commands: &BTreeMap<String, String>) ->
         }
     }
 
-    // Web shortcuts: yt / gh / g / npm
+    // Web shortcuts: yt / gh / g / wiki / ddg / bing / npm / crates / maps / ai
     if let Some((prefix, q)) = split_first_word(trimmed) {
         if !q.is_empty() {
             let enc = url_encode(q);
@@ -96,6 +96,34 @@ pub fn parse_command(input: &str, custom_commands: &BTreeMap<String, String>) ->
                 "g" => return CommandAction::WebSearch {
                     engine: "Google".into(),
                     url: format!("https://www.google.com/search?q={enc}"),
+                },
+                "wiki" => return CommandAction::WebSearch {
+                    engine: "Wikipedia".into(),
+                    url: format!("https://en.wikipedia.org/wiki/Special:Search?search={enc}"),
+                },
+                "ddg" => return CommandAction::WebSearch {
+                    engine: "DuckDuckGo".into(),
+                    url: format!("https://duckduckgo.com/?q={enc}"),
+                },
+                "bing" => return CommandAction::WebSearch {
+                    engine: "Bing".into(),
+                    url: format!("https://www.bing.com/search?q={enc}"),
+                },
+                "npm" => return CommandAction::WebSearch {
+                    engine: "npm".into(),
+                    url: format!("https://www.npmjs.com/search?q={enc}"),
+                },
+                "crates" => return CommandAction::WebSearch {
+                    engine: "crates.io".into(),
+                    url: format!("https://crates.io/search?q={enc}"),
+                },
+                "maps" => return CommandAction::WebSearch {
+                    engine: "Google Maps".into(),
+                    url: format!("https://www.google.com/maps/search/{enc}"),
+                },
+                "ai" => return CommandAction::WebSearch {
+                    engine: "Perplexity".into(),
+                    url: format!("https://www.perplexity.ai/search?q={enc}"),
                 },
                 _ => {}
             }
@@ -253,6 +281,20 @@ mod tests {
         assert_eq!(parse_command("snap left", &custom), CommandAction::SnapWindow(SnapZone::LeftHalf));
         match parse_command("100 c to f", &custom) {
             CommandAction::UnitConvert { formatted, .. } => assert_eq!(formatted, "212.00 °F"),
+            other => panic!("unexpected: {other:?}"),
+        }
+        match parse_command("wiki rust", &custom) {
+            CommandAction::WebSearch { engine, url } => {
+                assert_eq!(engine, "Wikipedia");
+                assert!(url.contains("wikipedia.org"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        match parse_command("crates windows", &custom) {
+            CommandAction::WebSearch { engine, url } => {
+                assert_eq!(engine, "crates.io");
+                assert!(url.contains("crates.io"));
+            }
             other => panic!("unexpected: {other:?}"),
         }
     }

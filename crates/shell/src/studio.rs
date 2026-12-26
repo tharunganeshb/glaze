@@ -1,19 +1,21 @@
-//! Main Settings & Live Visual Customization Studio — True GPU Glassmorphism (`GlassSurface`).
+//! Glaze Studio v2.0 — Frosted Crystal Live Customization Panel (GPL-3.0).
 //!
-//! Built on `smooth-compose::Glass` (`Backdrop::Live`, nine-grid outer shadows, specular top rim,
-//! spring `pop_in`), translucent left navigation rail with `Segoe MDL2 Assets` icons, 8 clean tabs,
-//! **real click+drag sliders**, pill toggle switches, segmented controls, 8 accent swatches,
-//! and 1-click visual presets.
+//! Features Dark Mode, Luminous White Glassmorphism (Crystal White), 6 Curated Color Palettes,
+//! 5 Hover Animation Styles (Wave/Bounce/Glow/Lift/Minimal), Scroll-Over-Bar Actions
+//! (Volume/Brightness/Windows/Profile), Per-Monitor App Filtering, Live Replace-Taskbar Toggle,
+//! Startup Time & Active Uptime readout, and guaranteed taskbar restoration on Quit.
 
 use crate::glass_window::{GlassSurface, SHADOW_PAD};
+use crate::theme_palettes::{build_glaze_palette, paint_crystal_chrome};
 use crate::{bar, config_io};
 use smooth_compose::{Align, TextStyle};
-use smooth_shapes::color::{rgb, Color, Palette};
+use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::rect;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use win10ui_core::config::{
-    parse_hex_rgb, BackdropMode, BarEdge, Config, IslandId, MotionPreset, ThemeMode,
+    parse_hex_rgb, BackdropMode, BarEdge, BarScrollAction, ColorPalettePreset, Config,
+    HoverAnimationStyle, IslandId, MonitorAppFilter, MotionPreset, ThemeMode,
 };
 use win10ui_platform::{monitors, taskbar};
 use windows::core::w;
@@ -24,26 +26,21 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, PostQuitMessage, RegisterClassW, SetWindowPos,
-    ShowWindow, CS_HREDRAW, CS_VREDRAW, HTCAPTION, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, SW_SHOWNOACTIVATE, WM_DESTROY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, ShowWindow,
+    CS_HREDRAW, CS_VREDRAW, HTCAPTION, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_SHOW, SW_SHOWNOACTIVATE, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCHITTEST, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 static STUDIO_OPEN: AtomicBool = AtomicBool::new(false);
 
-const WIN_W: f32 = 740.0;
-const WIN_H: f32 = 532.0;
-const SIDEBAR_W: f32 = 192.0;
+const WIN_W: f32 = 804.0;
+const WIN_H: f32 = 620.0;
+const SIDEBAR_W: f32 = 198.0;
 
-const ACCENTS: &[&str] = &[
-    "#38BDF8", "#818CF8", "#A78BFA", "#F472B6", "#FB7185", "#F59E0B", "#34D399", "#22D3EE",
-];
-
-// Segoe MDL2 Assets tab icons
 const IC_GENERAL: char = '\u{E713}';
 const IC_APPEAR: char = '\u{E790}';
 const IC_BAR: char = '\u{E74C}';
@@ -69,7 +66,7 @@ pub enum StudioTab {
 const TABS: &[(StudioTab, char, &str)] = &[
     (StudioTab::General, IC_GENERAL, "General"),
     (StudioTab::Appearance, IC_APPEAR, "Appearance"),
-    (StudioTab::Bar, IC_BAR, "Bar & Layout"),
+    (StudioTab::Bar, IC_BAR, "Bar & Monitors"),
     (StudioTab::Islands, IC_ISLANDS, "Islands"),
     (StudioTab::HomePanel, IC_HOME, "Home Panel"),
     (StudioTab::AiLimits, IC_AI, "AI Limits"),
@@ -80,6 +77,7 @@ const TABS: &[(StudioTab, char, &str)] = &[
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SliderKind {
     Opacity,
+    WhiteFrost,
     BarHeight,
     CornerRadius,
     IslandGap,
@@ -92,18 +90,22 @@ enum Action {
     SelectTab(StudioTab),
     SetTheme(ThemeMode),
     SetBackdrop(BackdropMode),
+    SetPalette(ColorPalettePreset),
+    SetHoverStyle(HoverAnimationStyle),
     SetMotion(MotionPreset),
     SetEdge(BarEdge),
+    SetMonitorFilter(MonitorAppFilter),
+    SetScrollAction(BarScrollAction),
     SetProfile(usize),
     SetFocusMinutes(u32),
-    AccentSwatch(usize),
-    ToggleWallpaperPalette,
+    ToggleReplaceTaskbar,
     ToggleAllMonitors,
     ToggleClock24,
     ToggleSeconds,
     ToggleIslandDisks,
     ToggleIslandMemory,
     ToggleIslandProcessor,
+    ToggleIslandNetwork,
     ToggleIslandAiLimits,
     ToggleIslandApps,
     ToggleIslandPill,
@@ -118,10 +120,6 @@ enum Action {
     ToggleAiCodex,
     ToggleGameYield,
     ToggleSnap,
-    PresetNeon,
-    PresetLight,
-    PresetSharp,
-    PresetPill,
     OpenToml,
     ResetDefaults,
     RestoreTaskbar,
@@ -131,7 +129,6 @@ enum Action {
 enum ControlKind {
     PillBtn { label: String, active: bool },
     Toggle { on: bool },
-    Swatch { hex: &'static str, active: bool },
     SidebarTab { icon: char, label: &'static str, active: bool },
     Slider { kind: SliderKind, frac: f32, value_label: String },
     CloseBtn,
@@ -163,7 +160,7 @@ struct StudioState {
     cards: Vec<RowCard>,
     hits: Vec<HitItem>,
     hovered: Option<usize>,
-    dragging_slider: Option<(SliderKind, f32, f32)>, // (kind, x0, width)
+    dragging_slider: Option<(SliderKind, f32, f32)>,
     tracking_mouse: bool,
     status: String,
 }
@@ -190,7 +187,7 @@ pub fn open_studio_on_tab(initial_tab: StudioTab, activate: bool) {
     if STUDIO_OPEN.swap(true, Ordering::SeqCst) {
         return;
     }
-    let Some((gfx, palette, _)) = bar::shared_gfx_and_palette() else {
+    let Some((gfx, palette, cfg)) = bar::shared_gfx_and_palette() else {
         STUDIO_OPEN.store(false, Ordering::SeqCst);
         return;
     };
@@ -204,14 +201,14 @@ pub fn open_studio_on_tab(initial_tab: StudioTab, activate: bool) {
     let total_w = ((WIN_W + SHADOW_PAD * 2.0) * scale).round() as i32;
     let total_h = ((WIN_H + SHADOW_PAD * 2.0) * scale).round() as i32;
     let win_x = mon.physical_rect.left + (mon.physical_rect.width() - (WIN_W * scale) as i32) / 2 - pad_px;
-    let win_y = mon.physical_rect.top + (mon.physical_rect.height() - (WIN_H * scale) as i32) / 2 - 24 - pad_px;
+    let win_y = mon.physical_rect.top + (mon.physical_rect.height() - (WIN_H * scale) as i32) / 2 - 22 - pad_px;
 
     unsafe {
         let Ok(hinst) = GetModuleHandleW(None) else {
             STUDIO_OPEN.store(false, Ordering::SeqCst);
             return;
         };
-        let cls = w!("Win10BetterUIGlassStudioV5");
+        let cls = w!("GlazeV2GlassStudio");
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(studio_proc),
@@ -224,7 +221,7 @@ pub fn open_studio_on_tab(initial_tab: StudioTab, activate: bool) {
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
             cls,
-            w!("Glaze — Live Studio"),
+            w!("Glaze Studio v2.0"),
             WS_POPUP,
             win_x,
             win_y,
@@ -239,7 +236,6 @@ pub fn open_studio_on_tab(initial_tab: StudioTab, activate: bool) {
             return;
         };
 
-        let cfg = config_io::load_or_create_config();
         let live_glass = !matches!(cfg.glass.backdrop, BackdropMode::Solid);
         let Ok(surface) = GlassSurface::attach(
             &gfx,
@@ -258,6 +254,7 @@ pub fn open_studio_on_tab(initial_tab: StudioTab, activate: bool) {
             return;
         };
 
+        let (boot_ms, up_s) = bar::session_telemetry();
         let mut st = StudioState {
             hwnd,
             surface,
@@ -269,7 +266,7 @@ pub fn open_studio_on_tab(initial_tab: StudioTab, activate: bool) {
             hovered: None,
             dragging_slider: None,
             tracking_mouse: false,
-            status: "Drag sliders for instant live preview across every monitor".into(),
+            status: format!("Glaze v2.0.0 (GPL-3.0) • Boot: {boot_ms} ms • Active: {up_s}s • Changes apply live"),
         };
         rebuild_layout(&mut st);
         paint_studio(&st);
@@ -281,25 +278,10 @@ pub fn open_studio_on_tab(initial_tab: StudioTab, activate: bool) {
     }
 }
 
-fn studio_palette(cfg: &Config) -> Palette {
-    let dark = !matches!(cfg.glass.mode, ThemeMode::Light);
-    let accent = cfg
-        .glass
-        .accent_override
-        .as_deref()
-        .and_then(parse_hex_rgb)
-        .map(|(r, g, b)| Color { r, g, b, a: 1.0 })
-        .unwrap_or_else(|| rgb(0x38BDF8));
-    let mut p = Palette::new(dark, accent, cfg.glass.tint_opacity);
-    p.rim = p.rim.alpha(cfg.glass.rim_opacity.clamp(0.0, 1.0));
-    p
-}
-
 fn rebuild_layout(st: &mut StudioState) {
     st.cards.clear();
     st.hits.clear();
 
-    // Close button top-right
     st.hits.push(HitItem {
         x: WIN_W - 44.0,
         y: 16.0,
@@ -309,7 +291,6 @@ fn rebuild_layout(st: &mut StudioState) {
         action: Some(Action::Close),
     });
 
-    // Left sidebar tabs
     for (i, &(tab, icon, label)) in TABS.iter().enumerate() {
         st.hits.push(HitItem {
             x: 14.0,
@@ -324,7 +305,7 @@ fn rebuild_layout(st: &mut StudioState) {
     let rx = SIDEBAR_W + 22.0;
     let rw = WIN_W - rx - 22.0;
     let re = rx + rw;
-    let mut y = 70.0;
+    let mut y = 68.0;
 
     let card = |cards: &mut Vec<RowCard>, y: f32, h: f32, t: &str, s: &str, reserve: f32| {
         cards.push(RowCard { y, h, title: t.into(), subtitle: s.into(), right_reserve: reserve });
@@ -334,9 +315,9 @@ fn rebuild_layout(st: &mut StudioState) {
     };
     let slider = |hits: &mut Vec<HitItem>, y: f32, h: f32, kind: SliderKind, frac: f32, label: String| {
         hits.push(HitItem {
-            x: re - 194.0,
+            x: re - 204.0,
             y: y + (h - 22.0) * 0.5,
-            w: 182.0,
+            w: 192.0,
             h: 22.0,
             kind: ControlKind::Slider { kind, frac: frac.clamp(0.0, 1.0), value_label: label },
             action: None,
@@ -345,168 +326,225 @@ fn rebuild_layout(st: &mut StudioState) {
 
     match st.tab {
         StudioTab::General => {
-            card(&mut st.cards, y, 56.0, "24-Hour Clock", "Display time in 24h format on the bar", 76.0);
-            toggle(&mut st.hits, y, 56.0, st.cfg.clock_24h, Action::ToggleClock24);
+            card(&mut st.cards, y, 56.0, "Replace the Windows Taskbar", "Hides Windows taskbar on launch; Quit restores it cleanly", 76.0);
+            toggle(&mut st.hits, y, 56.0, st.cfg.replace_taskbar, Action::ToggleReplaceTaskbar);
             y += 66.0;
 
-            card(&mut st.cards, y, 56.0, "Show Seconds", "Live seconds tick in the Date & Clock island", 76.0);
-            toggle(&mut st.hits, y, 56.0, st.cfg.show_seconds, Action::ToggleSeconds);
-            y += 66.0;
-
-            card(&mut st.cards, y, 56.0, "Show on Every Monitor", "Native GPU glass overlay on all displays", 76.0);
+            card(&mut st.cards, y, 56.0, "Show on Every Monitor", "Native GPU glass islands across all connected screens", 76.0);
             toggle(&mut st.hits, y, 56.0, st.cfg.geometry.all_monitors, Action::ToggleAllMonitors);
             y += 66.0;
 
-            card(&mut st.cards, y, 56.0, "Step Aside for Fullscreen Games", "Pause polling & hide overlays in fullscreen games", 76.0);
+            card(&mut st.cards, y, 56.0, "24-Hour Clock & Seconds", "Customize the Date & Clock island format", 164.0);
+            st.hits.push(HitItem { x: re - 150.0, y: y + 14.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "24h".into(), active: st.cfg.clock_24h }, action: Some(Action::ToggleClock24) });
+            st.hits.push(HitItem { x: re - 78.0, y: y + 14.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "Seconds".into(), active: st.cfg.show_seconds }, action: Some(Action::ToggleSeconds) });
+            y += 66.0;
+
+            card(&mut st.cards, y, 56.0, "Step Aside for Fullscreen Games", "Pauses polling & hides overlays in DirectX/Vulkan fullscreen", 76.0);
             toggle(&mut st.hits, y, 56.0, st.cfg.game_mode.auto_yield_fullscreen, Action::ToggleGameYield);
             y += 66.0;
 
-            card(&mut st.cards, y, 56.0, "1-Click Theme Presets", "Apply a complete glass + geometry look", 262.0);
-            let presets = [(Action::PresetNeon, "Neon"), (Action::PresetLight, "Frosted"), (Action::PresetSharp, "Sharp"), (Action::PresetPill, "Pill")];
-            for (i, &(act, lbl)) in presets.iter().enumerate() {
-                st.hits.push(HitItem { x: re - 246.0 + i as f32 * 60.0, y: y + 14.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: false }, action: Some(act) });
-            }
+            card(&mut st.cards, y, 56.0, "Win10 Snap Tiling (Win+Alt+Arrows / C)", "DWM-border-compensated halves & center focus tiling", 76.0);
+            toggle(&mut st.hits, y, 56.0, st.cfg.snap.enabled, Action::ToggleSnap);
         }
         StudioTab::Appearance => {
             let live = !matches!(st.cfg.glass.backdrop, BackdropMode::Solid);
-            card(&mut st.cards, y, 54.0, "Theme & Glass Surface", "Dark/Light mode and live frosted glass", 252.0);
-            st.hits.push(HitItem { x: re - 244.0, y: y + 13.0, w: 54.0, h: 28.0, kind: ControlKind::PillBtn { label: "Dark".into(), active: matches!(st.cfg.glass.mode, ThemeMode::Dark | ThemeMode::AutoSystem) }, action: Some(Action::SetTheme(ThemeMode::Dark)) });
-            st.hits.push(HitItem { x: re - 186.0, y: y + 13.0, w: 54.0, h: 28.0, kind: ControlKind::PillBtn { label: "Light".into(), active: matches!(st.cfg.glass.mode, ThemeMode::Light) }, action: Some(Action::SetTheme(ThemeMode::Light)) });
-            st.hits.push(HitItem { x: re - 124.0, y: y + 13.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: "Glass".into(), active: live }, action: Some(Action::SetBackdrop(BackdropMode::Auto)) });
-            st.hits.push(HitItem { x: re - 64.0, y: y + 13.0, w: 52.0, h: 28.0, kind: ControlKind::PillBtn { label: "Solid".into(), active: !live }, action: Some(Action::SetBackdrop(BackdropMode::Solid)) });
-            y += 64.0;
+            let is_light = matches!(st.cfg.glass.mode, ThemeMode::Light)
+                || matches!(st.cfg.glass.palette_preset, ColorPalettePreset::CrystalWhite);
+            card(&mut st.cards, y, 52.0, "Mode & Frosted Surface", "Obsidian Dark or Luminous White Glassmorphism", 282.0);
+            st.hits.push(HitItem { x: re - 270.0, y: y + 12.0, w: 58.0, h: 28.0, kind: ControlKind::PillBtn { label: "Dark".into(), active: !is_light }, action: Some(Action::SetTheme(ThemeMode::Dark)) });
+            st.hits.push(HitItem { x: re - 208.0, y: y + 12.0, w: 80.0, h: 28.0, kind: ControlKind::PillBtn { label: "White Glass".into(), active: is_light }, action: Some(Action::SetTheme(ThemeMode::Light)) });
+            st.hits.push(HitItem { x: re - 122.0, y: y + 12.0, w: 54.0, h: 28.0, kind: ControlKind::PillBtn { label: "Live".into(), active: live }, action: Some(Action::SetBackdrop(BackdropMode::Auto)) });
+            st.hits.push(HitItem { x: re - 64.0, y: y + 12.0, w: 52.0, h: 28.0, kind: ControlKind::PillBtn { label: "Solid".into(), active: !live }, action: Some(Action::SetBackdrop(BackdropMode::Solid)) });
+            y += 60.0;
 
-            card(&mut st.cards, y, 54.0, "Glass Tint Opacity", "Drag to control frosted translucency", 210.0);
-            let op_frac = (st.cfg.glass.tint_opacity - 0.30) / 0.65;
-            slider(&mut st.hits, y, 54.0, SliderKind::Opacity, op_frac, format!("{:.0}%", st.cfg.glass.tint_opacity * 100.0));
-            y += 64.0;
-
-            card(&mut st.cards, y, 54.0, "Accent Colour", "Pick a vibrant hue or match wallpaper", 256.0);
-            for (i, &hex) in ACCENTS.iter().enumerate() {
+            card(&mut st.cards, y, 66.0, "Curated Color Palettes", "Instant themes for every surface", 376.0);
+            let palettes = [
+                (ColorPalettePreset::CrystalWhite, "Crystal"),
+                (ColorPalettePreset::ObsidianGlass, "Obsidian"),
+                (ColorPalettePreset::AuroraSlate, "Aurora"),
+                (ColorPalettePreset::RoseQuartz, "Rose"),
+                (ColorPalettePreset::EmeraldMist, "Emerald"),
+                (ColorPalettePreset::AmberDusk, "Amber"),
+                (ColorPalettePreset::AutoWallpaper, "Wallpaper"),
+            ];
+            for (i, &(pp, lbl)) in palettes.iter().enumerate() {
+                let row = i / 4;
+                let col = i % 4;
                 st.hits.push(HitItem {
-                    x: re - 246.0 + i as f32 * 30.0,
-                    y: y + 16.0,
-                    w: 22.0,
-                    h: 22.0,
-                    kind: ControlKind::Swatch { hex, active: st.cfg.glass.accent_override.as_deref() == Some(hex) },
-                    action: Some(Action::AccentSwatch(i)),
+                    x: re - 356.0 + col as f32 * 88.0,
+                    y: y + 7.0 + row as f32 * 28.0,
+                    w: 82.0,
+                    h: 24.0,
+                    kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.glass.palette_preset == pp },
+                    action: Some(Action::SetPalette(pp)),
                 });
             }
-            y += 64.0;
+            y += 74.0;
 
-            card(&mut st.cards, y, 54.0, "Adaptive Wallpaper Tint", "Extract palette automatically from Windows wallpaper", 76.0);
-            toggle(&mut st.hits, y, 54.0, st.cfg.glass.use_wallpaper_palette, Action::ToggleWallpaperPalette);
-            y += 64.0;
+            card(&mut st.cards, y, 50.0, "Glass Opacity", "Translucency of frosted surfaces", 214.0);
+            slider(&mut st.hits, y, 50.0, SliderKind::Opacity, (st.cfg.glass.tint_opacity - 0.30) / 0.65, format!("{:.0}%", st.cfg.glass.tint_opacity * 100.0));
+            y += 58.0;
 
-            card(&mut st.cards, y, 54.0, "Spring Motion Character", "Interruptible Rust spring physics", 262.0);
-            let motions = [(MotionPreset::Snappy, "Snappy"), (MotionPreset::Silky, "Silky"), (MotionPreset::Bouncy, "Bouncy"), (MotionPreset::Calm, "Calm")];
-            for (i, &(m, lbl)) in motions.iter().enumerate() {
-                st.hits.push(HitItem { x: re - 246.0 + i as f32 * 60.0, y: y + 13.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.motion.preset == m }, action: Some(Action::SetMotion(m)) });
+            card(&mut st.cards, y, 50.0, "White Crystal Frost Sheen", "Luminous specular highlight & bright crystal rim", 214.0);
+            slider(&mut st.hits, y, 50.0, SliderKind::WhiteFrost, st.cfg.glass.white_glass_frost, format!("{:.0}%", st.cfg.glass.white_glass_frost * 100.0));
+            y += 58.0;
+
+            card(&mut st.cards, y, 52.0, "Hover Animation Style", "Dock icon & island hover motion", 316.0);
+            let hovers = [
+                (HoverAnimationStyle::Wave, "Wave"),
+                (HoverAnimationStyle::Bounce, "Bounce"),
+                (HoverAnimationStyle::Glow, "Glow"),
+                (HoverAnimationStyle::Lift, "Lift"),
+                (HoverAnimationStyle::Minimal, "Minimal"),
+            ];
+            for (i, &(hs, lbl)) in hovers.iter().enumerate() {
+                st.hits.push(HitItem { x: re - 308.0 + i as f32 * 60.0, y: y + 12.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.motion.hover_style == hs }, action: Some(Action::SetHoverStyle(hs)) });
             }
-            y += 64.0;
+            y += 60.0;
 
-            card(&mut st.cards, y, 54.0, "Dock Hover Wave Scale", "Smooth 60fps icon magnification under pointer", 210.0);
-            let hm_frac = (st.cfg.motion.hover_magnify - 1.0) / 0.35;
-            slider(&mut st.hits, y, 54.0, SliderKind::HoverMagnify, hm_frac, format!("{:.2}x", st.cfg.motion.hover_magnify));
+            card(&mut st.cards, y, 52.0, "Motion Physics", "Interruptible native Rust springs", 316.0);
+            let motions = [
+                (MotionPreset::Snappy, "Snappy"),
+                (MotionPreset::Silky, "Silky"),
+                (MotionPreset::Bouncy, "Bouncy"),
+                (MotionPreset::Calm, "Calm"),
+                (MotionPreset::Instant, "Instant"),
+            ];
+            for (i, &(m, lbl)) in motions.iter().enumerate() {
+                st.hits.push(HitItem { x: re - 308.0 + i as f32 * 60.0, y: y + 12.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.motion.preset == m }, action: Some(Action::SetMotion(m)) });
+            }
+            y += 60.0;
+
+            card(&mut st.cards, y, 50.0, "Hover Wave Magnify", "Peak icon zoom scale under pointer", 214.0);
+            slider(&mut st.hits, y, 50.0, SliderKind::HoverMagnify, (st.cfg.motion.hover_magnify - 1.0) / 0.35, format!("{:.2}x", st.cfg.motion.hover_magnify));
         }
         StudioTab::Bar => {
-            card(&mut st.cards, y, 56.0, "Screen Edge", "Anchor the floating glass islands anywhere", 262.0);
+            card(&mut st.cards, y, 54.0, "Screen Edge", "Place the floating glass bar on any monitor edge", 262.0);
             let edges = [(BarEdge::Bottom, "Bottom"), (BarEdge::Top, "Top"), (BarEdge::Left, "Left"), (BarEdge::Right, "Right")];
             for (i, &(e, lbl)) in edges.iter().enumerate() {
-                st.hits.push(HitItem { x: re - 246.0 + i as f32 * 60.0, y: y + 14.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.geometry.edge == e }, action: Some(Action::SetEdge(e)) });
+                st.hits.push(HitItem { x: re - 248.0 + i as f32 * 60.0, y: y + 13.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.geometry.edge == e }, action: Some(Action::SetEdge(e)) });
             }
-            y += 66.0;
+            y += 62.0;
 
-            card(&mut st.cards, y, 56.0, "Bar Height", "Drag from compact 38px to roomy 64px", 210.0);
-            slider(&mut st.hits, y, 56.0, SliderKind::BarHeight, (st.cfg.geometry.height - 38.0) / 26.0, format!("{:.0} px", st.cfg.geometry.height));
-            y += 66.0;
+            card(&mut st.cards, y, 54.0, "Per-Monitor Window Icons", "Show all apps or isolate each monitor to its own apps", 268.0);
+            let filters = [
+                (MonitorAppFilter::AllMonitors, "All Screens"),
+                (MonitorAppFilter::ThisMonitorOnly, "Per Monitor"),
+                (MonitorAppFilter::PrimaryOnly, "Main Only"),
+            ];
+            for (i, &(mf, lbl)) in filters.iter().enumerate() {
+                st.hits.push(HitItem { x: re - 258.0 + i as f32 * 84.0, y: y + 13.0, w: 80.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.geometry.monitor_app_filter == mf }, action: Some(Action::SetMonitorFilter(mf)) });
+            }
+            y += 62.0;
 
-            card(&mut st.cards, y, 56.0, "Corner Radius", "From crisp architectural corners to full pill", 210.0);
-            slider(&mut st.hits, y, 56.0, SliderKind::CornerRadius, (st.cfg.geometry.corner_radius - 4.0) / 24.0, format!("{:.0} px", st.cfg.geometry.corner_radius));
-            y += 66.0;
+            card(&mut st.cards, y, 54.0, "Scroll Over Taskbar Action", "Wheel over bar: volume, bright, apps", 300.0);
+            let scrolls = [
+                (BarScrollAction::Volume, "Volume"),
+                (BarScrollAction::Brightness, "Bright"),
+                (BarScrollAction::SwitchWindows, "Windows"),
+                (BarScrollAction::CycleProfile, "Profile"),
+            ];
+            for (i, &(sa, lbl)) in scrolls.iter().enumerate() {
+                st.hits.push(HitItem { x: re - 288.0 + i as f32 * 70.0, y: y + 13.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.geometry.scroll_action == sa }, action: Some(Action::SetScrollAction(sa)) });
+            }
+            y += 62.0;
 
-            card(&mut st.cards, y, 56.0, "Island Gap", "Breathing space between floating glass islands", 210.0);
-            slider(&mut st.hits, y, 56.0, SliderKind::IslandGap, (st.cfg.geometry.island_gap - 4.0) / 18.0, format!("{:.0} px", st.cfg.geometry.island_gap));
-            y += 66.0;
+            card(&mut st.cards, y, 52.0, "Bar Height", "Compact 38px to roomy 64px", 214.0);
+            slider(&mut st.hits, y, 52.0, SliderKind::BarHeight, (st.cfg.geometry.height - 38.0) / 26.0, format!("{:.0} px", st.cfg.geometry.height));
+            y += 60.0;
 
-            card(&mut st.cards, y, 56.0, "Multi-Monitor Glass", "Render synced glass islands on every connected display", 76.0);
-            toggle(&mut st.hits, y, 56.0, st.cfg.geometry.all_monitors, Action::ToggleAllMonitors);
+            card(&mut st.cards, y, 52.0, "Corner Radius", "Sharp architectural to full crystal pill", 214.0);
+            slider(&mut st.hits, y, 52.0, SliderKind::CornerRadius, (st.cfg.geometry.corner_radius - 4.0) / 24.0, format!("{:.0} px", st.cfg.geometry.corner_radius));
+            y += 60.0;
+
+            card(&mut st.cards, y, 52.0, "Island Gap", "Spacing between floating glass islands", 214.0);
+            slider(&mut st.hits, y, 52.0, SliderKind::IslandGap, (st.cfg.geometry.island_gap - 4.0) / 18.0, format!("{:.0} px", st.cfg.geometry.island_gap));
         }
         StudioTab::Islands => {
-            card(&mut st.cards, y, 52.0, "System Telemetry Islands", "Disks, RAM ring + Top-6, CPU wave + Top-6", 224.0);
-            st.hits.push(HitItem { x: re - 210.0, y: y + 12.0, w: 62.0, h: 28.0, kind: ControlKind::PillBtn { label: "Disks".into(), active: st.cfg.islands.contains(&IslandId::Disks) }, action: Some(Action::ToggleIslandDisks) });
-            st.hits.push(HitItem { x: re - 142.0, y: y + 12.0, w: 62.0, h: 28.0, kind: ControlKind::PillBtn { label: "RAM".into(), active: st.cfg.islands.contains(&IslandId::Memory) }, action: Some(Action::ToggleIslandMemory) });
-            st.hits.push(HitItem { x: re - 74.0, y: y + 12.0, w: 62.0, h: 28.0, kind: ControlKind::PillBtn { label: "CPU".into(), active: st.cfg.islands.contains(&IslandId::Processor) }, action: Some(Action::ToggleIslandProcessor) });
-            y += 62.0;
+            card(&mut st.cards, y, 54.0, "System Telemetry Islands", "Disks free, RAM ring, CPU wave & live Network throughput", 276.0);
+            st.hits.push(HitItem { x: re - 266.0, y: y + 13.0, w: 62.0, h: 28.0, kind: ControlKind::PillBtn { label: "Disks".into(), active: st.cfg.islands.contains(&IslandId::Disks) }, action: Some(Action::ToggleIslandDisks) });
+            st.hits.push(HitItem { x: re - 200.0, y: y + 13.0, w: 62.0, h: 28.0, kind: ControlKind::PillBtn { label: "RAM".into(), active: st.cfg.islands.contains(&IslandId::Memory) }, action: Some(Action::ToggleIslandMemory) });
+            st.hits.push(HitItem { x: re - 134.0, y: y + 13.0, w: 62.0, h: 28.0, kind: ControlKind::PillBtn { label: "CPU".into(), active: st.cfg.islands.contains(&IslandId::Processor) }, action: Some(Action::ToggleIslandProcessor) });
+            st.hits.push(HitItem { x: re - 68.0, y: y + 13.0, w: 58.0, h: 28.0, kind: ControlKind::PillBtn { label: "Net".into(), active: st.cfg.islands.contains(&IslandId::Network) }, action: Some(Action::ToggleIslandNetwork) });
+            y += 64.0;
 
-            card(&mut st.cards, y, 52.0, "AI Plan Limits Rings", "Compact live rings for Codex, Antigravity & OpenCode", 76.0);
-            toggle(&mut st.hits, y, 52.0, st.cfg.islands.contains(&IslandId::AiLimits), Action::ToggleIslandAiLimits);
-            y += 62.0;
+            card(&mut st.cards, y, 54.0, "AI Plan Limits Rings", "Live Codex, Antigravity & OpenCode quota meters", 76.0);
+            toggle(&mut st.hits, y, 54.0, st.cfg.islands.contains(&IslandId::AiLimits), Action::ToggleIslandAiLimits);
+            y += 64.0;
 
-            card(&mut st.cards, y, 52.0, "Dynamic Center Pill", "SMTC media, screenshot fly-in, timers & Home Panel", 76.0);
-            toggle(&mut st.hits, y, 52.0, st.cfg.islands.contains(&IslandId::Pill), Action::ToggleIslandPill);
-            y += 62.0;
+            card(&mut st.cards, y, 54.0, "Dynamic Center Pill", "SMTC media, screenshot fly-in, timers & Home Panel", 76.0);
+            toggle(&mut st.hits, y, 54.0, st.cfg.islands.contains(&IslandId::Pill), Action::ToggleIslandPill);
+            y += 64.0;
 
-            card(&mut st.cards, y, 52.0, "Apps Dock & Start Grid", "Real Win32 icons with 60fps hover wave + Arke link", 76.0);
-            toggle(&mut st.hits, y, 52.0, st.cfg.islands.contains(&IslandId::Apps), Action::ToggleIslandApps);
-            y += 62.0;
+            card(&mut st.cards, y, 54.0, "Apps Dock & Start Grid", "Native icons with 60fps hover styles + 24-app Start modal", 76.0);
+            toggle(&mut st.hits, y, 54.0, st.cfg.islands.contains(&IslandId::Apps), Action::ToggleIslandApps);
+            y += 64.0;
 
-            card(&mut st.cards, y, 52.0, "Date/Clock & Quick Settings", "Click Clock for Home Panel, Quick for volume & tiles", 168.0);
-            st.hits.push(HitItem { x: re - 150.0, y: y + 12.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "Clock".into(), active: st.cfg.islands.contains(&IslandId::Clock) }, action: Some(Action::ToggleIslandClock) });
-            st.hits.push(HitItem { x: re - 78.0, y: y + 12.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "Quick".into(), active: st.cfg.islands.contains(&IslandId::QuickSettings) }, action: Some(Action::ToggleIslandQuick) });
+            card(&mut st.cards, y, 54.0, "Date/Clock & Quick Settings", "Per-monitor brightness, volume slider & color picker", 168.0);
+            st.hits.push(HitItem { x: re - 150.0, y: y + 13.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "Clock".into(), active: st.cfg.islands.contains(&IslandId::Clock) }, action: Some(Action::ToggleIslandClock) });
+            st.hits.push(HitItem { x: re - 78.0, y: y + 13.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "Quick".into(), active: st.cfg.islands.contains(&IslandId::QuickSettings) }, action: Some(Action::ToggleIslandQuick) });
         }
         StudioTab::HomePanel => {
-            card(&mut st.cards, y, 52.0, "Media Player", "Live Windows 10 SMTC now-playing controls", 76.0);
-            toggle(&mut st.hits, y, 52.0, st.cfg.home_panel.music, Action::ToggleHomeMusic);
-            y += 62.0;
+            card(&mut st.cards, y, 54.0, "Media Player", "Live Windows 10 SMTC now-playing controls", 76.0);
+            toggle(&mut st.hits, y, 54.0, st.cfg.home_panel.music, Action::ToggleHomeMusic);
+            y += 64.0;
 
-            card(&mut st.cards, y, 52.0, "Timer & Focus Mode", "Quick 5m / 15m / Focus countdown in center pill", 76.0);
-            toggle(&mut st.hits, y, 52.0, st.cfg.home_panel.timer_focus, Action::ToggleHomeTimer);
-            y += 62.0;
+            card(&mut st.cards, y, 54.0, "Timer & Focus Mode", "Quick 5m / 15m / Focus countdown in center pill", 76.0);
+            toggle(&mut st.hits, y, 54.0, st.cfg.home_panel.timer_focus, Action::ToggleHomeTimer);
+            y += 64.0;
 
-            card(&mut st.cards, y, 52.0, "Screenshot Stash & Clipboard", "Recent captures and copied items ready to copy", 76.0);
-            toggle(&mut st.hits, y, 52.0, st.cfg.home_panel.stash, Action::ToggleHomeStash);
-            y += 62.0;
+            card(&mut st.cards, y, 54.0, "Screenshot Stash & Clipboard", "Recent captures and copied items ready to copy", 76.0);
+            toggle(&mut st.hits, y, 54.0, st.cfg.home_panel.stash, Action::ToggleHomeStash);
+            y += 64.0;
 
-            card(&mut st.cards, y, 52.0, "To-Do List & Mini Calendar", "Quick tasks and current week highlight", 168.0);
-            st.hits.push(HitItem { x: re - 152.0, y: y + 12.0, w: 68.0, h: 28.0, kind: ControlKind::PillBtn { label: "To-Do".into(), active: st.cfg.home_panel.todo }, action: Some(Action::ToggleHomeTodo) });
-            st.hits.push(HitItem { x: re - 78.0, y: y + 12.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "Cal".into(), active: st.cfg.home_panel.calendar }, action: Some(Action::ToggleHomeCalendar) });
-            y += 62.0;
+            card(&mut st.cards, y, 54.0, "To-Do List & Mini Calendar", "Quick tasks and current week highlight", 168.0);
+            st.hits.push(HitItem { x: re - 152.0, y: y + 13.0, w: 68.0, h: 28.0, kind: ControlKind::PillBtn { label: "To-Do".into(), active: st.cfg.home_panel.todo }, action: Some(Action::ToggleHomeTodo) });
+            st.hits.push(HitItem { x: re - 78.0, y: y + 13.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "Cal".into(), active: st.cfg.home_panel.calendar }, action: Some(Action::ToggleHomeCalendar) });
+            y += 64.0;
 
-            card(&mut st.cards, y, 52.0, "Focus Session Length", "Default minutes when starting Focus from Home Panel", 230.0);
+            card(&mut st.cards, y, 54.0, "Focus Session Length", "Default minutes when starting Focus from Home Panel", 230.0);
             for (i, &m) in [15u32, 25, 45, 60].iter().enumerate() {
-                st.hits.push(HitItem { x: re - 216.0 + i as f32 * 52.0, y: y + 12.0, w: 46.0, h: 28.0, kind: ControlKind::PillBtn { label: format!("{m}m"), active: st.cfg.home_panel.focus_minutes == m }, action: Some(Action::SetFocusMinutes(m)) });
+                st.hits.push(HitItem { x: re - 216.0 + i as f32 * 52.0, y: y + 13.0, w: 46.0, h: 28.0, kind: ControlKind::PillBtn { label: format!("{m}m"), active: st.cfg.home_panel.focus_minutes == m }, action: Some(Action::SetFocusMinutes(m)) });
             }
         }
         StudioTab::AiLimits => {
-            card(&mut st.cards, y, 58.0, "T3 Code / Antigravity / OpenCode", "Reads local ~/.t3/userdata/usage-summary-cache-v1.json", 76.0);
-            toggle(&mut st.hits, y, 58.0, st.cfg.ai_limits.read_t3_code, Action::ToggleAiT3);
-            y += 68.0;
+            card(&mut st.cards, y, 60.0, "T3 Code / Antigravity / OpenCode", "Reads local ~/.t3/userdata/usage-summary-cache-v1.json", 76.0);
+            toggle(&mut st.hits, y, 60.0, st.cfg.ai_limits.read_t3_code, Action::ToggleAiT3);
+            y += 70.0;
 
-            card(&mut st.cards, y, 58.0, "Codex Local Rate Limits", "Reads latest ~/.codex/sessions JSONL rate_limits", 76.0);
-            toggle(&mut st.hits, y, 58.0, st.cfg.ai_limits.read_codex, Action::ToggleAiCodex);
-            y += 68.0;
+            card(&mut st.cards, y, 60.0, "Codex Local Rate Limits", "Reads latest ~/.codex/sessions JSONL rate_limits", 76.0);
+            toggle(&mut st.hits, y, 60.0, st.cfg.ai_limits.read_codex, Action::ToggleAiCodex);
+            y += 70.0;
 
-            card(&mut st.cards, y, 58.0, "Show AI Limits Island on Bar", "Compact rings turn amber when remaining quota <= 25%", 76.0);
-            toggle(&mut st.hits, y, 58.0, st.cfg.islands.contains(&IslandId::AiLimits), Action::ToggleIslandAiLimits);
-            y += 68.0;
+            card(&mut st.cards, y, 60.0, "Show AI Limits Island on Bar", "Compact rings turn amber when remaining quota <= 25%", 76.0);
+            toggle(&mut st.hits, y, 60.0, st.cfg.islands.contains(&IslandId::AiLimits), Action::ToggleIslandAiLimits);
+            y += 70.0;
 
-            card(&mut st.cards, y, 64.0, "Privacy & Custom JSON", "100% local reads — zero accounts or cloud login.", 20.0);
+            card(&mut st.cards, y, 64.0, "100% Local Privacy", "Reads only files already on your PC — zero accounts, zero telemetry.", 20.0);
         }
         StudioTab::Profiles => {
             for (i, prof) in st.cfg.profiles.iter().take(4).enumerate() {
                 let active = st.cfg.active_profile.eq_ignore_ascii_case(&prof.name);
                 let sub = format!("DND: {} • Hidden islands: {}", if prof.dnd { "On" } else { "Off" }, prof.hidden_islands.len());
-                card(&mut st.cards, y, 54.0, &prof.name, &sub, 114.0);
-                st.hits.push(HitItem { x: re - 96.0, y: y + 13.0, w: 84.0, h: 28.0, kind: ControlKind::PillBtn { label: if active { "Active" } else { "Switch" }.into(), active }, action: Some(Action::SetProfile(i)) });
-                y += 64.0;
+                card(&mut st.cards, y, 56.0, &prof.name, &sub, 114.0);
+                st.hits.push(HitItem { x: re - 96.0, y: y + 14.0, w: 84.0, h: 28.0, kind: ControlKind::PillBtn { label: if active { "Active" } else { "Switch" }.into(), active }, action: Some(Action::SetProfile(i)) });
+                y += 66.0;
             }
-
-            card(&mut st.cards, y, 54.0, "Win10 Snap Tiling (Win+Alt+Arrows / C)", "DWM-compensated halves & focus center layout", 76.0);
-            toggle(&mut st.hits, y, 54.0, st.cfg.snap.enabled, Action::ToggleSnap);
+            card(&mut st.cards, y, 56.0, "Per-Monitor Pinned Apps", "Configure monitor_pinned.{0,1} in config.toml for monitor-specific pins", 20.0);
         }
         StudioTab::Safety => {
-            card(&mut st.cards, y, 56.0, "Restore Windows 10 Taskbar", "Unconditionally shows Shell_TrayWnd on all monitors", 130.0);
+            let (boot_ms, up_s) = bar::session_telemetry();
+            card(
+                &mut st.cards,
+                y,
+                60.0,
+                "Glaze v2.0.0 • GNU GPL-3.0",
+                &format!("Startup time: {boot_ms} ms • Active uptime: {}m {}s • Inspired by fursonek/smooth", up_s / 60, up_s % 60),
+                20.0,
+            );
+            y += 70.0;
+
+            card(&mut st.cards, y, 56.0, "Restore Windows 10 Taskbar", "Unconditionally restores primary & secondary taskbars now", 130.0);
             st.hits.push(HitItem { x: re - 114.0, y: y + 14.0, w: 102.0, h: 28.0, kind: ControlKind::PillBtn { label: "Restore Now".into(), active: true }, action: Some(Action::RestoreTaskbar) });
             y += 66.0;
 
@@ -514,15 +552,12 @@ fn rebuild_layout(st: &mut StudioState) {
             st.hits.push(HitItem { x: re - 114.0, y: y + 14.0, w: 102.0, h: 28.0, kind: ControlKind::PillBtn { label: "Open TOML".into(), active: false }, action: Some(Action::OpenToml) });
             y += 66.0;
 
-            card(&mut st.cards, y, 56.0, "Reset All Settings", "Restore default glassmorphism & islands", 130.0);
+            card(&mut st.cards, y, 56.0, "Reset All Settings", "Restore default Frosted Crystal Glass & islands", 130.0);
             st.hits.push(HitItem { x: re - 114.0, y: y + 14.0, w: 102.0, h: 28.0, kind: ControlKind::PillBtn { label: "Reset".into(), active: false }, action: Some(Action::ResetDefaults) });
             y += 66.0;
 
-            card(&mut st.cards, y, 56.0, "Quit Glaze", "Exits cleanly and ensures Windows taskbar is visible", 130.0);
-            st.hits.push(HitItem { x: re - 114.0, y: y + 14.0, w: 102.0, h: 28.0, kind: ControlKind::PillBtn { label: "Quit App".into(), active: false }, action: Some(Action::QuitApp) });
-            y += 66.0;
-
-            card(&mut st.cards, y, 56.0, "Glaze v0.5.0 • ItzMidasLab", "Inspired by fursonek/smooth (MIT/Apache-2.0 compose, shapes & motion)", 20.0);
+            card(&mut st.cards, y, 56.0, "Quit Glaze & Restore Windows Taskbar", "Closes all monitor bars and brings back your old taskbar immediately", 130.0);
+            st.hits.push(HitItem { x: re - 114.0, y: y + 14.0, w: 102.0, h: 28.0, kind: ControlKind::PillBtn { label: "Quit Glaze".into(), active: true }, action: Some(Action::QuitApp) });
         }
     }
 }
@@ -533,27 +568,22 @@ fn paint_studio(st: &StudioState) {
     let rw = WIN_W - rx - 22.0;
 
     st.surface.paint(|p| {
-        // Top glass sheen + crisp inner specular border
-        p.fill_gradient(
-            rect(0.0, 0.0, WIN_W, 68.0),
-            18.0,
-            &[(0.0, Color::WHITE.alpha(if pal.dark { 0.10 } else { 0.42 })), (1.0, Color::WHITE.alpha(0.0))],
-            false,
-        );
-        p.stroke(rect(0.5, 0.5, WIN_W - 1.0, WIN_H - 1.0), 17.5, 1.0, Color::WHITE.alpha(if pal.dark { 0.16 } else { 0.55 }));
+        paint_crystal_chrome(p, WIN_W, WIN_H, 18.0, pal, st.cfg.glass.white_glass_frost);
 
-        // Translucent left sidebar panel + 1px divider
-        p.fill(rect(0.0, 0.0, SIDEBAR_W, WIN_H), 0.0, Color::BLACK.alpha(if pal.dark { 0.24 } else { 0.04 }));
+        // Translucent left sidebar panel + divider
+        p.fill(
+            rect(0.0, 0.0, SIDEBAR_W, WIN_H),
+            0.0,
+            if pal.dark { Color::BLACK.alpha(0.22) } else { Color::WHITE.alpha(0.32) },
+        );
         p.fill(rect(SIDEBAR_W, 0.0, 1.0, WIN_H), 0.0, pal.line);
 
-        // Brand mark & active tab heading
         p.circle(26.0, 32.0, 6.0, pal.accent);
         p.text("Glaze Studio", rect(38.0, 18.0, SIDEBAR_W - 46.0, 28.0), TextStyle { size: 15.0, weight: 700, align: Align::Left, color: pal.text, wrap: false });
 
         let tab_title = TABS.iter().find(|(t, _, _)| *t == st.tab).map(|(_, _, l)| *l).unwrap_or("Studio");
-        p.text(tab_title, rect(rx, 16.0, 360.0, 34.0), TextStyle { size: 20.0, weight: 700, align: Align::Left, color: pal.text, wrap: false });
+        p.text(tab_title, rect(rx, 16.0, 420.0, 34.0), TextStyle { size: 20.0, weight: 700, align: Align::Left, color: pal.text, wrap: false });
 
-        // Setting cards
         for c in &st.cards {
             let r = rect(rx, c.y, rw, c.h);
             p.fill(r, 12.0, pal.card);
@@ -563,7 +593,6 @@ fn paint_studio(st: &StudioState) {
             p.text(&c.subtitle, rect(rx + 14.0, c.y + 27.0, tw, 20.0), TextStyle { size: 11.0, weight: 500, align: Align::Left, color: pal.dim, wrap: false });
         }
 
-        // Interactive controls
         for (i, h) in st.hits.iter().enumerate() {
             let hov = st.hovered == Some(i);
             let r = rect(h.x, h.y, h.w, h.h);
@@ -571,7 +600,7 @@ fn paint_studio(st: &StudioState) {
                 ControlKind::SidebarTab { icon, label, active } => {
                     if *active {
                         p.fill(r, 9.0, pal.accent.alpha(0.22));
-                        p.stroke(r, 9.0, 1.0, pal.accent.alpha(0.75));
+                        p.stroke(r, 9.0, 1.0, pal.accent.alpha(0.78));
                     } else if hov {
                         p.fill(r, 9.0, pal.card);
                     }
@@ -581,20 +610,12 @@ fn paint_studio(st: &StudioState) {
                 ControlKind::PillBtn { label, active } => {
                     p.fill(r, 8.0, if *active { pal.accent.alpha(0.26) } else if hov { pal.raised } else { pal.well });
                     p.stroke(r, 8.0, 1.0, if *active { pal.accent.alpha(0.80) } else if hov { pal.rim } else { pal.line });
-                    p.text(label, r, TextStyle { size: 11.5, weight: 600, align: Align::Center, color: if *active { pal.text } else { pal.dim }, wrap: false });
+                    p.text(label, r, TextStyle { size: 11.2, weight: 600, align: Align::Center, color: if *active { pal.text } else { pal.dim }, wrap: false });
                 }
                 ControlKind::Toggle { on } => {
                     p.fill(r, h.h * 0.5, if *on { pal.accent } else { pal.track });
                     let kx = if *on { h.x + h.w - h.h * 0.5 } else { h.x + h.h * 0.5 };
                     p.circle(kx, h.y + h.h * 0.5, h.h * 0.36, Color::WHITE);
-                }
-                ControlKind::Swatch { hex, active } => {
-                    if let Some((sr, sg, sb)) = parse_hex_rgb(hex) {
-                        p.circle(r.cx(), r.cy(), h.w * 0.44, Color { r: sr, g: sg, b: sb, a: 1.0 });
-                    }
-                    if *active || hov {
-                        p.ring(r.cx(), r.cy(), h.w * 0.52, 1.8, 1.0, Color::WHITE, Color::WHITE.alpha(0.0));
-                    }
                 }
                 ControlKind::Slider { frac, value_label, .. } => {
                     let track_w = h.w - 48.0;
@@ -606,35 +627,37 @@ fn paint_studio(st: &StudioState) {
                     p.text(value_label, rect(h.x + track_w + 4.0, h.y, 44.0, h.h), TextStyle { size: 11.0, weight: 600, align: Align::Right, color: pal.text, wrap: false });
                 }
                 ControlKind::CloseBtn => {
-                    if hov {
-                        p.fill(r, 8.0, pal.raised);
-                    }
+                    if hov { p.fill(r, 8.0, pal.raised); }
                     p.icon(IC_CLOSE, r, 11.5, pal.dim);
                 }
             }
         }
 
-        // Footer bar
         p.text(&st.status, rect(rx, WIN_H - 32.0, rw, 20.0), TextStyle { size: 11.0, weight: 500, align: Align::Left, color: pal.dim, wrap: false });
     });
+}
+
+fn restyle_and_save(st: &mut StudioState) {
+    st.cfg.clamp();
+    let _ = config_io::save_config(&st.cfg);
+    st.palette = build_glaze_palette(&st.cfg, None);
+    let live = !matches!(st.cfg.glass.backdrop, BackdropMode::Solid);
+    st.surface.restyle(&st.palette, live, st.cfg.glass.shadow_strength);
+    rebuild_layout(st);
+    paint_studio(st);
 }
 
 fn apply_slider(st: &mut StudioState, kind: SliderKind, frac: f32) {
     let f = frac.clamp(0.0, 1.0);
     match kind {
         SliderKind::Opacity => st.cfg.glass.tint_opacity = 0.30 + f * 0.65,
+        SliderKind::WhiteFrost => st.cfg.glass.white_glass_frost = f,
         SliderKind::BarHeight => st.cfg.geometry.height = (38.0 + f * 26.0).round(),
         SliderKind::CornerRadius => st.cfg.geometry.corner_radius = (4.0 + f * 24.0).round(),
         SliderKind::IslandGap => st.cfg.geometry.island_gap = (4.0 + f * 18.0).round(),
         SliderKind::HoverMagnify => st.cfg.motion.hover_magnify = 1.0 + f * 0.35,
     }
-    st.cfg.clamp();
-    let _ = config_io::save_config(&st.cfg);
-    st.palette = studio_palette(&st.cfg);
-    let live = !matches!(st.cfg.glass.backdrop, BackdropMode::Solid);
-    st.surface.restyle(&st.palette, live, st.cfg.glass.shadow_strength);
-    rebuild_layout(st);
-    paint_studio(st);
+    restyle_and_save(st);
 }
 
 fn apply_action(st: &mut StudioState, act: Action) {
@@ -649,28 +672,46 @@ fn apply_action(st: &mut StudioState, act: Action) {
             paint_studio(st);
             return;
         }
-        Action::SetTheme(m) => st.cfg.glass.mode = m,
+        Action::SetTheme(m) => {
+            st.cfg.glass.mode = m;
+            st.cfg.glass.palette_preset = match m {
+                ThemeMode::Light => ColorPalettePreset::CrystalWhite,
+                ThemeMode::Dark | ThemeMode::AutoSystem => ColorPalettePreset::ObsidianGlass,
+            };
+            st.cfg.glass.accent_override = None;
+        }
         Action::SetBackdrop(b) => st.cfg.glass.backdrop = b,
+        Action::SetPalette(pp) => {
+            st.cfg.glass.palette_preset = pp;
+            st.cfg.glass.accent_override = None;
+            st.cfg.glass.mode = if matches!(pp, ColorPalettePreset::CrystalWhite) {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            st.cfg.glass.use_wallpaper_palette = matches!(pp, ColorPalettePreset::AutoWallpaper);
+            st.status = format!("Applied palette -> {pp:?}");
+        }
+        Action::SetHoverStyle(hs) => st.cfg.motion.hover_style = hs,
         Action::SetMotion(m) => st.cfg.motion.preset = m,
         Action::SetEdge(e) => st.cfg.geometry.edge = e,
+        Action::SetMonitorFilter(mf) => st.cfg.geometry.monitor_app_filter = mf,
+        Action::SetScrollAction(sa) => st.cfg.geometry.scroll_action = sa,
         Action::SetFocusMinutes(m) => st.cfg.home_panel.focus_minutes = m,
         Action::SetProfile(idx) => {
             if let Some(p) = st.cfg.profiles.get(idx) {
                 st.cfg.active_profile = p.name.clone();
-                st.status = format!("Active workspace profile -> {}", p.name);
+                st.status = format!("Active profile -> {}", p.name);
             }
         }
-        Action::AccentSwatch(i) => {
-            if let Some(&hex) = ACCENTS.get(i) {
-                st.cfg.glass.accent_override = Some(hex.to_string());
-                st.cfg.glass.use_wallpaper_palette = false;
-                st.status = format!("Accent color -> {hex}");
-            }
-        }
-        Action::ToggleWallpaperPalette => {
-            st.cfg.glass.use_wallpaper_palette = !st.cfg.glass.use_wallpaper_palette;
-            if st.cfg.glass.use_wallpaper_palette {
-                st.cfg.glass.accent_override = None;
+        Action::ToggleReplaceTaskbar => {
+            st.cfg.replace_taskbar = !st.cfg.replace_taskbar;
+            if st.cfg.replace_taskbar {
+                taskbar::hide_taskbar();
+                st.status = "Windows taskbar hidden (Quit or Restore brings it back).".into();
+            } else {
+                taskbar::restore_taskbar(None);
+                st.status = "Windows taskbar restored side-by-side.".into();
             }
         }
         Action::ToggleAllMonitors => st.cfg.geometry.all_monitors = !st.cfg.geometry.all_monitors,
@@ -679,6 +720,7 @@ fn apply_action(st: &mut StudioState, act: Action) {
         Action::ToggleIslandDisks => toggle_island(&mut st.cfg, IslandId::Disks),
         Action::ToggleIslandMemory => toggle_island(&mut st.cfg, IslandId::Memory),
         Action::ToggleIslandProcessor => toggle_island(&mut st.cfg, IslandId::Processor),
+        Action::ToggleIslandNetwork => toggle_island(&mut st.cfg, IslandId::Network),
         Action::ToggleIslandAiLimits => toggle_island(&mut st.cfg, IslandId::AiLimits),
         Action::ToggleIslandApps => toggle_island(&mut st.cfg, IslandId::Apps),
         Action::ToggleIslandPill => toggle_island(&mut st.cfg, IslandId::Pill),
@@ -693,46 +735,6 @@ fn apply_action(st: &mut StudioState, act: Action) {
         Action::ToggleAiCodex => st.cfg.ai_limits.read_codex = !st.cfg.ai_limits.read_codex,
         Action::ToggleGameYield => st.cfg.game_mode.auto_yield_fullscreen = !st.cfg.game_mode.auto_yield_fullscreen,
         Action::ToggleSnap => st.cfg.snap.enabled = !st.cfg.snap.enabled,
-        Action::PresetNeon => {
-            st.cfg.geometry.edge = BarEdge::Bottom;
-            st.cfg.geometry.height = 46.0;
-            st.cfg.geometry.corner_radius = 18.0;
-            st.cfg.glass.mode = ThemeMode::Dark;
-            st.cfg.glass.backdrop = BackdropMode::Auto;
-            st.cfg.glass.tint_opacity = 0.56;
-            st.cfg.glass.accent_override = Some("#38BDF8".into());
-            st.status = "Applied Neon Dev Glass preset.".into();
-        }
-        Action::PresetLight => {
-            st.cfg.geometry.edge = BarEdge::Top;
-            st.cfg.geometry.height = 42.0;
-            st.cfg.geometry.corner_radius = 16.0;
-            st.cfg.glass.mode = ThemeMode::Light;
-            st.cfg.glass.backdrop = BackdropMode::Auto;
-            st.cfg.glass.tint_opacity = 0.68;
-            st.cfg.glass.accent_override = Some("#2563EB".into());
-            st.status = "Applied Frosted Light preset.".into();
-        }
-        Action::PresetSharp => {
-            st.cfg.geometry.edge = BarEdge::Bottom;
-            st.cfg.geometry.height = 42.0;
-            st.cfg.geometry.corner_radius = 8.0;
-            st.cfg.glass.mode = ThemeMode::Dark;
-            st.cfg.glass.backdrop = BackdropMode::Solid;
-            st.cfg.glass.tint_opacity = 0.88;
-            st.cfg.glass.accent_override = Some("#A78BFA".into());
-            st.status = "Applied Sharp Focus preset.".into();
-        }
-        Action::PresetPill => {
-            st.cfg.geometry.edge = BarEdge::Bottom;
-            st.cfg.geometry.height = 50.0;
-            st.cfg.geometry.corner_radius = 25.0;
-            st.cfg.glass.mode = ThemeMode::Dark;
-            st.cfg.glass.backdrop = BackdropMode::Auto;
-            st.cfg.glass.tint_opacity = 0.52;
-            st.cfg.glass.accent_override = Some("#34D399".into());
-            st.status = "Applied Midnight Pill preset.".into();
-        }
         Action::OpenToml => {
             let _ = std::process::Command::new("notepad.exe").arg(config_io::config_path()).spawn();
             st.status = "Opened config.toml in Notepad.".into();
@@ -745,24 +747,19 @@ fn apply_action(st: &mut StudioState, act: Action) {
         }
         Action::RestoreTaskbar => {
             taskbar::restore_taskbar(None);
-            st.status = "Windows 10 taskbar restored.".into();
+            st.status = "Windows 10 taskbar restored on all monitors.".into();
             paint_studio(st);
             return;
         }
         Action::QuitApp => {
-            taskbar::restore_taskbar(None);
-            unsafe { PostQuitMessage(0); }
+            // Guaranteed clean shutdown + taskbar restoration across every monitor!
+            bar::shutdown_all();
             return;
         }
     }
 
-    st.cfg.clamp();
-    let _ = config_io::save_config(&st.cfg);
-    st.palette = studio_palette(&st.cfg);
-    let live = !matches!(st.cfg.glass.backdrop, BackdropMode::Solid);
-    st.surface.restyle(&st.palette, live, st.cfg.glass.shadow_strength);
-    rebuild_layout(st);
-    paint_studio(st);
+    let _ = parse_hex_rgb("#ffffff"); // keep helper linked
+    restyle_and_save(st);
 }
 
 fn toggle_island(cfg: &mut Config, id: IslandId) {

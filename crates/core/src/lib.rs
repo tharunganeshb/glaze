@@ -11,8 +11,9 @@ pub mod snap;
 pub mod transform;
 
 pub use config::{
-    AutoHideMode, BackdropMode, BarEdge, BarGeometry, ClipboardConfig, Config, CustomIslandDef,
-    GameModeConfig, GlassTheme, HotkeyMap, IslandId, MotionConfig, MotionPreset, SnapConfig,
+    AutoHideMode, BackdropMode, BarEdge, BarGeometry, BarScrollAction, ClipboardConfig,
+    ColorPalettePreset, Config, CustomIslandDef, GameModeConfig, GlassTheme, HotkeyMap,
+    HoverAnimationStyle, IslandId, MonitorAppFilter, MotionConfig, MotionPreset, SnapConfig,
     ThemeMode, ThemePreset, WorkspaceProfile,
 };
 pub use layout::{compute_bar_layout, BarLayout, IslandRect, MonitorRect};
