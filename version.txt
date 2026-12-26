@@ -1,0 +1,10 @@
+v0.5.0 (2026-12-26)
+- Rebranded & polished as Glaze (Windows 10 Better UI) for ItzMidasLab (crediting fursonek/smooth for inspiration and MIT/Apache-2.0 motion/shapes/compose crates).
+- Added crates/shell/src/glass_window.rs (GlassSurface): unified GPU DirectComposition Backdrop::Live frosted glass + nine-grid shadows + specular rims + spring pop_in for ALL 7 modals and Glaze Studio.
+- Rewrote crates/shell/src/popovers.rs, crates/shell/src/palette_ui.rs, and crates/shell/src/studio.rs onto GlassSurface with live click+drag sliders, live popover refresh, zero Win32 gray dialogs, and zero broken glyphs.
+- Added 60fps demand-driven Rust spring hover engine (smooth-motion::Animated) to crates/shell/src/bar.rs for smooth dock wave icon magnification and luminous island glow.
+- Completed 3 visual audit & fix loops across all 10 modal/desktop screenshots with 0 compiler errors and 0 warnings.
+- Built stripped LTO release binary (dist/glaze.exe) + launch-glaze.bat / run-try-studio.bat / restore-taskbar.bat.
+
+v0.4.0 (2026-12-26)
+- Decluttered bar layout, Disks/Memory/CPU telemetry, live local AI Limits reader, SMTC media, and 6 anchored popovers.

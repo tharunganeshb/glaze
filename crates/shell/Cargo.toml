@@ -1,0 +1,24 @@
+[package]
+name = "win10ui-shell"
+description = "Windows 10 Better UI — native floating glass bar, dynamic pill, command palette, snap tiling, and live visual customization studio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "win10-better-ui"
+path = "src/main.rs"
+
+[dependencies]
+win10ui-core.workspace = true
+win10ui-platform.workspace = true
+smooth-motion.workspace = true
+smooth-shapes.workspace = true
+smooth-compose.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+windows-numerics.workspace = true

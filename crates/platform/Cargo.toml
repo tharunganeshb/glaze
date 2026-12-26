@@ -1,0 +1,17 @@
+[package]
+name = "win10ui-platform"
+description = "Clean-room Windows 10 (19045+) & Windows 11 platform layer: DWM Acrylic, monitors, windows, stats, audio, taskbar watchdog, snap tiling, fullscreen yield, clipboard/OCR, custom islands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+win10ui-core.workspace = true
+smooth-shapes.workspace = true
+smooth-compose.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+windows-core.workspace = true

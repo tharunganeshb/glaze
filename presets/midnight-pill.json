@@ -1,0 +1,37 @@
+{
+  "name": "Midnight Pill",
+  "geometry": {
+    "edge": "bottom",
+    "height": 50.0,
+    "edge_margin": 14.0,
+    "island_gap": 12.0,
+    "corner_radius": 25.0,
+    "icon_size": 30.0,
+    "padding_x": 14.0,
+    "all_monitors": true,
+    "auto_hide": "never",
+    "reveal_zone_px": 6.0
+  },
+  "glass": {
+    "mode": "dark",
+    "backdrop": "win10_acrylic",
+    "blur_radius": 32.0,
+    "tint_opacity": 0.58,
+    "rim_opacity": 0.32,
+    "rim_thickness": 1.2,
+    "shadow_strength": 0.6,
+    "use_wallpaper_palette": true,
+    "accent_override": "#34D399",
+    "tint_override": null,
+    "font_family": "Segoe UI",
+    "ui_scale": 1.05
+  },
+  "motion": {
+    "preset": "bouncy",
+    "spring_omega": 22.0,
+    "spring_zeta": 0.62,
+    "hover_magnify": 1.28,
+    "click_ripple": true,
+    "respect_reduced_motion": true
+  }
+}

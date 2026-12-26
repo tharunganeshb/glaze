@@ -1,0 +1,21 @@
+{
+  "version": "0.5.0",
+  "project": "Glaze (Windows 10 Better UI)",
+  "history": [
+    {
+      "version": "0.5.0",
+      "date": "2026-12-26",
+      "summary": "Glaze v0.5.0 Glassmorphism & 60fps Spring Overhaul: unified GPU DirectComposition GlassSurface across ALL 7 modals (Memory, Processor, AI Limits, Home Panel, Start & Search, Quick Settings, Spotlight Command Palette) and the 8-tab Glaze Studio with live click+drag sliders; 60fps Rust smooth-motion::Animated dock wave magnification + luminous island hover glow (demand-driven timer, 0% idle overhead); live popover telemetry refresh; 3 visual audit/fix loops across all 10 screenshots; release LTO binary (dist/glaze.exe) and GitHub publication prep for itzmidaslab/glaze."
+    },
+    {
+      "version": "0.4.0",
+      "date": "2026-12-26",
+      "summary": "Decluttered floating bar + 6 anchored popovers + live local AI Limits reader + SMTC media + screenshot stash."
+    },
+    {
+      "version": "0.3.0",
+      "date": "2026-12-26",
+      "summary": "GPU DirectComposition floating bar across all monitors, real Win32 HICON app icons, WIC wallpaper accent extraction, dark-glass left-sidebar Studio."
+    }
+  ]
+}
