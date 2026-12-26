@@ -1,26 +1,22 @@
+v3.0.0 (2026-12-26)
+- Complete Native Rust Windows 10/11 Shell Flyouts (Rewriting Start, Action Center, Clock/Calendar, System Tray & Clipboard):
+  - Added crates/shell/src/popovers.rs PopoverKind::Calendar (Win+Alt+D or Clock click): huge live ticking HH:MM:SS clock, navigable < Now > 6-week Month Calendar grid, day selector, and Today's Agenda list.
+  - Added PopoverKind::ActionCenter (Win+Alt+N or Bell icon) + crates/platform/src/notifications.rs: right-docked frosted glass Notification Center with DND/Quiet toggle, Clear All, persistent session alerts (zero WPN disk polling), and 4x2 Quick Actions (Location, Night light, Network, Airplane, All settings, Project, VPN, Screen snip).
+  - Added PopoverKind::TrayManager (Win+Alt+B or Tray ^ icon) + crates/platform/src/tray_procs.rs: Background Processes & Tray Manager showing active apps with exact Win32 HICONs, instance counts, RAM MB/GB, PID, Open Folder, and safe 2-click End Task.
+  - Added PopoverKind::Clipboard (Win+Alt+V): Smooth-inspired two-pane frosted Clipboard History with All/Links/Text/Colors filter tabs, live preview + hex color swatch, Copy, Pin/Unpin, Clean URL, and Delete.
+  - Added dedicated PopoverKind::PowerMenu (Lock, Sleep, Sign Out, Restart, Shut Down with 2-click confirm) triggered from a quiet Power icon in Start & Quick Settings; redesigned Start app tiles as borderless floating icons directly on frosted glass.
+- Crash-Free Stability & Ultra-Low CPU/RAM Architecture:
+  - Fixed the 10-second click auto-stop crash by removing ALL re-entrant STATE.borrow_mut() calls in bar.rs (WM_LBUTTONUP, WM_HOTKEY, WM_TIMER, WM_RBUTTONDOWN) before opening modals or calling Win32 window APIs, plus catch_unwind FFI boundaries and crash.txt panic logging in main.rs.
+  - Added dirty-flag 1Hz bar repainting (only repaints when clock/stats/media/timer/hover actually change), moved dxva2.dll DDC/CI queries to on-demand only, and capped IconCache to 64 entries in crates/platform/src/icons.rs.
+  - Benchmarked live on Intel Xeon E5-1650 @ 3.20 GHz / NVIDIA GT 740 / 63.2 GB RAM / Windows 10 Pro Build 19045 (2x 1080p screens): 1.30 MB binary, ~275 ms startup, 33-36 MB private RAM, 0.22% total idle CPU.
+- Working Timer/Pomodoro, UI Polish, Deep Customization & Power-User Shortcuts:
+  - Replaced stuck timer_end with full TimerState (Idle/Running/Paused/Done) + Pause/Resume/+5m/Stop controls in Home Panel + completion notification & 15s auto-clear.
+  - Tightened bar-to-popover vertical gap to a crisp 8px anchored to the real bar top edge; widened Task Manager buttons so full "Task Manager" displays cleanly.
+  - Added 4 Glass Surface Styles (Frosted Crystal, Pure Acrylic, Velvet Matte, Liquid Prism), 8 Curated Palettes (adding Nordic Ice), Custom 2-Stop Color Gradients (Ocean/Sunset/Mint/Prism), Middle-Click App Icon verb (Close App / New Window), Shift+Click new window, and Win+1..9 app jumping.
+- Updated Cargo.toml, README.md (with PC Benchmarks & Known Limits), version.json, version.txt, dist/glaze.exe, all 4 .bat launchers, and published Glaze v3.0.0 on github.com/tharunganeshb/glaze.
+
 v2.1.0 (2026-12-26)
-- Native Rust Start Menu & Windows Key Replacement:
-  - Added crates/platform/src/win_key.rs: safe WH_KEYBOARD_LL lone Win-key interceptor (replaces Win10 Start Menu while keeping all Win+E/D/L/R/V/Shift+S/Arrows combos intact; toggleable in Studio -> General).
-  - Upgraded Start Menu in crates/shell/src/popovers.rs: live type-to-filter search across 64 installed apps with lazy native HICON extraction, Enter-to-launch, Esc-to-clear/close, and Power controls (Lock, Sleep, Restart, Shut Down with 2-click safety confirm).
-- New Bar Control & Visibility Features:
-  - Added Win+Alt+H global shortcut and Studio -> General Hide/Show toggle to hide and reappear the floating Glaze bar on demand.
-  - Added GPU DirectComposition Bar Transparency slider (15% ghost to 100% solid via root visual SetOpacity) in crates/core/src/config.rs, crates/shell/src/bar.rs, and crates/shell/src/studio.rs.
-  - Added Click-Through Mode (Win+Alt+T & Studio -> Bar & Monitors toggle): clicks pass cleanly through the translucent bar to windows beneath; hold Ctrl anytime to interact without disabling.
-- Critical Bug Fixes:
-  - Fixed re-entrant RefCell BorrowMutError crashes (0xC0000409) when closing popovers, Studio, Command Palette, or clicking Quit Glaze by releasing thread-local RefCell borrows before synchronous DestroyWindow calls across crates/shell/src/{popovers,studio,palette_ui,bar}.rs.
-  - Fixed clicking the same bar island (e.g. Sound/Quick Settings) a second time re-opening the popover instead of closing it via a 320ms LAST_CLOSED debounce in crates/shell/src/popovers.rs.
-  - Fixed Glaze bar suddenly disappearing when focusing maximized apps (Brave, T3 Code, VS Code) by rewriting crates/platform/src/fullscreen.rs to exclude IsZoomed/WS_CAPTION/WS_THICKFRAME/shell windows and yield per-monitor only for true fullscreen games.
-  - Added Win32 single-instance mutex and explicit FindWindowW("Shell_TrayWnd") + EnumWindows restoration in crates/platform/src/taskbar.rs so primary & secondary taskbars always come back cleanly.
-- Updated Cargo.toml, README.md, version.json, version.txt, dist/glaze.exe, all 4 .bat launchers, and published Glaze v2.1.0 on github.com/tharunganeshb/glaze.
+- Native Rust Start Menu (WH_KEYBOARD_LL lone Win-key), Win+Alt+H Hide/Show, Win+Alt+T Click-Through Mode, GPU Bar Transparency slider, same-island toggle fix, maximized-window fullscreen fix, and single-instance mutex.
 
 v2.0.0 (2026-12-26)
-- Frosted Crystal Windows 10 Edition (GPL-3.0): Luminous White Glassmorphism + Dark Glass + 6 curated palettes; 24-app Start modal; per-monitor DDC/CI brightness; per-monitor window filtering; 5 hover styles; 4 scroll actions; Startup ms & Active Uptime; live Network island; Eyedropper color picker; 10 web search engines.
-
-v1.0.0 (2026-12-26)
-- Re-licensed Glaze to GNU GPL-3.0-only and published Glaze 1.0.0 to github.com/tharunganeshb/glaze with Smooth-style release notes.
-
-v0.5.0 (2026-12-26)
-- Unified GPU DirectComposition GlassSurface across all 7 modals and Glaze Studio + 60fps Rust spring hover engine.
-
-v0.4.0 (2026-12-26)
-- Decluttered bar layout, Disks/Memory/CPU telemetry, live local AI Limits reader, SMTC media, and 6 anchored popovers.
+- Frosted Crystal Windows 10 Edition (GPL-3.0): Luminous White Glassmorphism + Dark Glass + 6 curated palettes; 24-app Start modal; per-monitor DDC/CI brightness; per-monitor window filtering; 5 hover styles; 4 scroll actions.

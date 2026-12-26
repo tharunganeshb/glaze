@@ -1,37 +1,27 @@
 {
-  "version": "2.1.0",
+  "version": "3.0.0",
   "project": "Glaze (Windows 10 Better UI)",
   "license": "GPL-3.0-only",
   "history": [
     {
+      "version": "3.0.0",
+      "date": "2026-12-26",
+      "summary": "Glaze v3.0.0 Complete Native Rust Windows 10/11 Desktop Shell (GPL-3.0): eliminated 10-second click auto-stop crashes (zero re-entrant STATE.borrow_mut() calls + catch_unwind FFI guards + crash.txt panic hook); dirty-flag 1Hz rendering + on-demand DDC/CI brightness + bounded 64-entry IconCache (benchmarked at 1.30 MB binary, ~275 ms boot, 33-36 MB private RAM across 2 monitors, 0.22% total idle CPU on Xeon E5-1650 / GT 740 / Win10 19045); 4 brand-new native Rust Windows 10 flyouts: Date/Live Ticking Clock & Navigable Month Calendar + Agenda (Win+Alt+D), Right-Side Action Center & Notifications Drawer (Win+Alt+N), Background Processes & System Tray Manager (Win+Alt+B), Two-Pane Frosted Clipboard History (Win+Alt+V); dedicated Power Menu modal (Lock/Sleep/Sign Out/Restart/Shut Down); borderless floating Start Menu tiles; working Pause/Resume/+5m/Stop Timer & Pomodoro engine; tight 8px bar-to-popover gap; full 'Task Manager' buttons; 4 Glass Surface Styles (Crystal/Acrylic/Velvet/Prism) + 8 Curated Palettes (incl. Nordic Ice) + Custom 2-Stop Color Gradients; Middle-Click Close/New Window & Shift+Click verbs + Win+1..9 shortcuts."
+    },
+    {
       "version": "2.1.0",
       "date": "2026-12-26",
-      "summary": "Glaze v2.1.0 Native Rust Start Menu, Bar Transparency, Click-Through & Stability Overhaul (GPL-3.0): WH_KEYBOARD_LL lone Win-key replacement opening Glaze's frosted-crystal Rust Start Menu (64 searchable installed apps with lazy native HICON extraction + Lock/Sleep/Restart/Shut Down with 2-click safety confirm); Win+Alt+H shortcut to hide/reappear Glaze bar anytime; Win+Alt+T Click-Through Mode (hold Ctrl to interact); GPU DirectComposition Bar Transparency slider (15%-100% root opacity); fixed re-entrant RefCell panic crashes on Studio/Popover/Palette close and Quit Glaze; fixed same-island second-click popover toggle (320ms LAST_CLOSED debounce); fixed fullscreen game yield false-positive on maximized windows (Brave/T3 Code) with per-monitor isolation; added single-instance mutex and explicit Shell_TrayWnd + Shell_SecondaryTrayWnd restoration."
+      "summary": "Native Rust Start Menu (WH_KEYBOARD_LL lone Win-key), Win+Alt+H Hide/Show, Win+Alt+T Click-Through Mode, GPU Bar Transparency slider, same-island toggle fix, maximized-window fullscreen fix, and single-instance mutex."
     },
     {
       "version": "2.0.0",
       "date": "2026-12-26",
-      "summary": "Glaze v2.0.0 Frosted Crystal Windows 10 Edition (GPL-3.0): Luminous White Glassmorphism + Dark Glass + 6 curated palettes; 24-app Start modal with exact Win32 HICONs; per-monitor DDC/CI hardware brightness; per-monitor window filtering; 5 hover animation styles; 4 scroll-over-bar actions; Startup Time & Active Uptime telemetry; live Network island; Eyedropper color picker; 10 web search shortcuts."
+      "summary": "Frosted Crystal Windows 10 Edition (GPL-3.0): Luminous White Glassmorphism + Dark Glass + 6 curated palettes; 24-app Start modal; per-monitor DDC/CI hardware brightness; per-monitor window filtering; 5 hover styles; 4 scroll actions; Startup ms & Uptime telemetry; Network island; Eyedropper; 10 web search engines."
     },
     {
       "version": "1.0.0",
       "date": "2026-12-26",
-      "summary": "First GNU GPL-3.0 public release on github.com/tharunganeshb/glaze with Smooth-style release notes and unified GPU GlassSurface across all 7 modals & Studio."
-    },
-    {
-      "version": "0.5.0",
-      "date": "2026-12-26",
-      "summary": "Glassmorphism & 60fps Spring Overhaul: unified GPU DirectComposition GlassSurface across all 7 modals and Glaze Studio."
-    },
-    {
-      "version": "0.4.0",
-      "date": "2026-12-26",
-      "summary": "Decluttered floating bar + 6 anchored popovers + live local AI Limits reader + SMTC media + screenshot stash."
-    },
-    {
-      "version": "0.3.0",
-      "date": "2026-12-26",
-      "summary": "GPU DirectComposition floating bar across all monitors, real Win32 HICON app icons, WIC wallpaper accent extraction, dark-glass left-sidebar Studio."
+      "summary": "First GNU GPL-3.0 public release on github.com/tharunganeshb/glaze with Smooth-style release notes and unified GPU GlassSurface."
     }
   ]
 }

@@ -12,9 +12,9 @@ pub mod transform;
 
 pub use config::{
     AutoHideMode, BackdropMode, BarEdge, BarGeometry, BarScrollAction, ClipboardConfig,
-    ColorPalettePreset, Config, CustomIslandDef, GameModeConfig, GlassTheme, HotkeyMap,
-    HoverAnimationStyle, IslandId, MonitorAppFilter, MotionConfig, MotionPreset, SnapConfig,
-    ThemeMode, ThemePreset, WorkspaceProfile,
+    ColorPalettePreset, Config, CustomIslandDef, GameModeConfig, GlassSurfaceStyle, GlassTheme,
+    HotkeyMap, HoverAnimationStyle, IslandId, MiddleClickAction, MonitorAppFilter, MotionConfig,
+    MotionPreset, SnapConfig, ThemeMode, ThemePreset, WorkspaceProfile,
 };
 pub use layout::{compute_bar_layout, BarLayout, IslandRect, MonitorRect};
 pub use palette::{parse_command, CommandAction};

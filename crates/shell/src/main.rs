@@ -29,6 +29,13 @@ fn attach_parent_console_if_cli() {
 }
 
 fn main() {
+    // Install crash log hook so any unexpected panic is written cleanly to %LOCALAPPDATA%\Win10BetterUI\crash.txt
+    std::panic::set_hook(Box::new(|info| {
+        let log_path = config_io::config_dir().join("crash.txt");
+        let _ = std::fs::create_dir_all(config_io::config_dir());
+        let _ = std::fs::write(log_path, format!("Glaze v3.0.0 panic:\n{info}\n"));
+    }));
+
     let startup_t0 = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
@@ -121,6 +128,11 @@ fn main() {
                     cfg.glass.palette_preset = ColorPalettePreset::CrystalWhite;
                     cfg.glass.accent_override = None;
                 }
+                "nordic" => {
+                    cfg.glass.mode = ThemeMode::Light;
+                    cfg.glass.palette_preset = ColorPalettePreset::NordicIce;
+                    cfg.glass.accent_override = None;
+                }
                 "dark" | "obsidian" => {
                     cfg.glass.mode = ThemeMode::Dark;
                     cfg.glass.palette_preset = ColorPalettePreset::ObsidianGlass;
@@ -193,7 +205,12 @@ fn main() {
             "ai" => Some(popovers::PopoverKind::AiLimits),
             "home" => Some(popovers::PopoverKind::HomePanel),
             "start" => Some(popovers::PopoverKind::StartSearch),
+            "power" => Some(popovers::PopoverKind::PowerMenu),
             "quick" => Some(popovers::PopoverKind::QuickSettings),
+            "calendar" => Some(popovers::PopoverKind::Calendar),
+            "action" => Some(popovers::PopoverKind::ActionCenter),
+            "tray" => Some(popovers::PopoverKind::TrayManager),
+            "clipboard" => Some(popovers::PopoverKind::Clipboard),
             _ => None,
         });
     let smoke_ms = args
@@ -256,7 +273,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        "Glaze v2.1.0 — Native Frosted Crystal Shell & Rust Start Menu for Windows 10 & 11 (GPL-3.0)\n\
+        "Glaze v3.0.0 — Native Frosted Crystal Shell, Start Menu, Calendar, Action Center & Tray for Windows 10 & 11 (GPL-3.0)\n\
          \n\
          USAGE:\n\
            glaze                                  Replace Windows taskbar with Glaze (automatic watchdog guard)\n\

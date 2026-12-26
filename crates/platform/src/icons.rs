@@ -29,6 +29,10 @@ pub struct IconCache {
 
 impl IconCache {
     pub fn get_for_window(&mut self, hwnd_val: isize, process_name: &str) -> Option<Rc<Bitmap>> {
+        // Bound cache to 64 entries so private RAM stays flat over 24h+ uptime
+        if self.by_key.len() > 64 {
+            self.by_key.clear();
+        }
         let key = format!("{process_name}:{hwnd_val}");
         if let Some(cached) = self.by_key.get(&key) {
             return cached.clone();

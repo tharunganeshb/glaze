@@ -100,7 +100,26 @@ pub enum ColorPalettePreset {
     RoseQuartz,
     EmeraldMist,
     AmberDusk,
+    NordicIce,
     AutoWallpaper,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GlassSurfaceStyle {
+    #[default]
+    FrostedCrystal,
+    PureAcrylic,
+    VelvetMatte,
+    LiquidPrism,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MiddleClickAction {
+    #[default]
+    CloseWindow,
+    NewInstance,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,6 +136,8 @@ pub enum IslandId {
     Stats,
     AiLimits,
     QuickSettings,
+    Tray,
+    Notifications,
     Profile,
     Studio,
     Custom(String),
@@ -144,6 +165,8 @@ pub struct BarGeometry {
     pub monitor_app_filter: MonitorAppFilter,
     /// Action when scrolling mouse wheel over the bar.
     pub scroll_action: BarScrollAction,
+    /// Action when middle-clicking an app icon on the dock.
+    pub middle_click_action: MiddleClickAction,
     /// Click-through mode: clicks pass through the floating bar (toggle with Win+Alt+T; hold Ctrl to interact).
     pub click_through: bool,
     pub auto_hide: AutoHideMode,
@@ -164,6 +187,7 @@ impl Default for BarGeometry {
             all_monitors: true,
             monitor_app_filter: MonitorAppFilter::AllMonitors,
             scroll_action: BarScrollAction::Volume,
+            middle_click_action: MiddleClickAction::CloseWindow,
             click_through: false,
             auto_hide: AutoHideMode::Never,
             reveal_zone_px: 4.0,
@@ -188,6 +212,7 @@ impl BarGeometry {
 pub struct GlassTheme {
     pub mode: ThemeMode,
     pub palette_preset: ColorPalettePreset,
+    pub surface_style: GlassSurfaceStyle,
     pub backdrop: BackdropMode,
     /// Blur sigma in logical pixels (0..=48).
     pub blur_radius: f32,
@@ -197,6 +222,11 @@ pub struct GlassTheme {
     pub bar_opacity: f32,
     /// Luminous white crystal frost sheen strength (0.0..=1.0).
     pub white_glass_frost: f32,
+    /// Custom 2-stop color gradient wash on glass surfaces.
+    pub gradient_enabled: bool,
+    pub gradient_start: String,
+    pub gradient_end: String,
+    pub gradient_strength: f32,
     /// Glass rim/border opacity (0.0..=1.0).
     pub rim_opacity: f32,
     /// Glass rim thickness in logical pixels (0.0..=3.0).
@@ -220,11 +250,16 @@ impl Default for GlassTheme {
         Self {
             mode: ThemeMode::Dark,
             palette_preset: ColorPalettePreset::ObsidianGlass,
+            surface_style: GlassSurfaceStyle::FrostedCrystal,
             backdrop: BackdropMode::Auto,
             blur_radius: 28.0,
             tint_opacity: 0.52,
             bar_opacity: 1.0,
             white_glass_frost: 0.65,
+            gradient_enabled: false,
+            gradient_start: "#38BDF8".to_string(),
+            gradient_end: "#818CF8".to_string(),
+            gradient_strength: 0.16,
             rim_opacity: 0.26,
             rim_thickness: 1.0,
             shadow_strength: 0.58,
@@ -243,6 +278,7 @@ impl GlassTheme {
         self.tint_opacity = self.tint_opacity.clamp(0.05, 0.98);
         self.bar_opacity = self.bar_opacity.clamp(0.15, 1.0);
         self.white_glass_frost = self.white_glass_frost.clamp(0.0, 1.0);
+        self.gradient_strength = self.gradient_strength.clamp(0.0, 0.55);
         self.rim_opacity = self.rim_opacity.clamp(0.0, 1.0);
         self.rim_thickness = self.rim_thickness.clamp(0.0, 3.0);
         self.shadow_strength = self.shadow_strength.clamp(0.0, 1.0);
@@ -537,6 +573,10 @@ pub struct Config {
     /// 24-hour clock format.
     pub clock_24h: bool,
     pub show_seconds: bool,
+    /// Do Not Disturb / Focus Assist state for Action Center.
+    pub dnd: bool,
+    /// Optional city label for Calendar & Weather flyout.
+    pub weather_city: String,
 }
 
 impl Default for Config {
@@ -619,6 +659,8 @@ impl Default for Config {
             custom_commands: BTreeMap::new(),
             clock_24h: false,
             show_seconds: false,
+            dnd: false,
+            weather_city: String::new(),
         }
     }
 }
@@ -800,5 +842,28 @@ mod tests {
         assert!((back.glass.bar_opacity - 0.15).abs() < 1e-4);
         assert!(back.islands.contains(&IslandId::Network));
         assert_eq!(back.monitor_pinned.get(&1).unwrap(), &vec!["brave.exe".to_string()]);
+    }
+
+    #[test]
+    fn v3_glass_styles_gradients_and_middle_click() {
+        let mut cfg = Config::default();
+        cfg.glass.surface_style = GlassSurfaceStyle::LiquidPrism;
+        cfg.glass.palette_preset = ColorPalettePreset::NordicIce;
+        cfg.glass.gradient_enabled = true;
+        cfg.glass.gradient_start = "#38BDF8".into();
+        cfg.glass.gradient_end = "#F472B6".into();
+        cfg.glass.gradient_strength = 0.99;
+        cfg.geometry.middle_click_action = MiddleClickAction::NewInstance;
+        cfg.dnd = true;
+        cfg.clamp();
+        assert!((cfg.glass.gradient_strength - 0.55).abs() < 1e-4);
+
+        let toml = cfg.to_toml().unwrap();
+        let back = Config::from_toml(&toml).unwrap();
+        assert_eq!(back.glass.surface_style, GlassSurfaceStyle::LiquidPrism);
+        assert_eq!(back.glass.palette_preset, ColorPalettePreset::NordicIce);
+        assert!(back.glass.gradient_enabled);
+        assert_eq!(back.geometry.middle_click_action, MiddleClickAction::NewInstance);
+        assert!(back.dnd);
     }
 }

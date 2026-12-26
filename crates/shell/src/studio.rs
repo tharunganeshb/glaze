@@ -6,7 +6,7 @@
 //! Startup Time & Active Uptime readout, and guaranteed taskbar restoration on Quit.
 
 use crate::glass_window::{GlassSurface, SHADOW_PAD};
-use crate::theme_palettes::{build_glaze_palette, paint_crystal_chrome};
+use crate::theme_palettes::{build_glaze_palette, paint_crystal_chrome_cfg};
 use crate::{bar, config_io};
 use smooth_compose::{Align, TextStyle};
 use smooth_shapes::color::{Color, Palette};
@@ -15,7 +15,8 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use win10ui_core::config::{
     parse_hex_rgb, BackdropMode, BarEdge, BarScrollAction, ColorPalettePreset, Config,
-    HoverAnimationStyle, IslandId, MonitorAppFilter, MotionPreset, ThemeMode,
+    GlassSurfaceStyle, HoverAnimationStyle, IslandId, MiddleClickAction, MonitorAppFilter,
+    MotionPreset, ThemeMode,
 };
 use win10ui_platform::{monitors, taskbar};
 use windows::core::w;
@@ -37,8 +38,8 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 
 static STUDIO_OPEN: AtomicBool = AtomicBool::new(false);
 
-const WIN_W: f32 = 804.0;
-const WIN_H: f32 = 636.0;
+const WIN_W: f32 = 816.0;
+const WIN_H: f32 = 656.0;
 const SIDEBAR_W: f32 = 198.0;
 
 const IC_GENERAL: char = '\u{E713}';
@@ -90,13 +91,16 @@ enum Action {
     Close,
     SelectTab(StudioTab),
     SetTheme(ThemeMode),
-    SetBackdrop(BackdropMode),
     SetPalette(ColorPalettePreset),
+    SetSurfaceStyle(GlassSurfaceStyle),
+    SetGradientPreset(usize),
+    ToggleGradient,
     SetHoverStyle(HoverAnimationStyle),
     SetMotion(MotionPreset),
     SetEdge(BarEdge),
     SetMonitorFilter(MonitorAppFilter),
     SetScrollAction(BarScrollAction),
+    SetMiddleClick(MiddleClickAction),
     SetProfile(usize),
     SetFocusMinutes(u32),
     ToggleReplaceTaskbar,
@@ -269,7 +273,7 @@ pub fn open_studio_on_tab(initial_tab: StudioTab, activate: bool) {
             hovered: None,
             dragging_slider: None,
             tracking_mouse: false,
-            status: format!("Glaze v2.1.0 (GPL-3.0) • Boot: {boot_ms} ms • Active: {up_s}s • Win+Alt+H hide • Win+Alt+T click-through"),
+            status: format!("Glaze v3.0.0 (GPL-3.0) • Boot: {boot_ms} ms • Active: {up_s}s • Win+Alt+H hide • Win+Alt+T click-through • Win+Alt+N alerts"),
         };
         rebuild_layout(&mut st);
         paint_studio(&st);
@@ -358,19 +362,24 @@ fn rebuild_layout(st: &mut StudioState) {
             toggle(&mut st.hits, y, 52.0, st.cfg.snap.enabled, Action::ToggleSnap);
         }
         StudioTab::Appearance => {
-            let live = !matches!(st.cfg.glass.backdrop, BackdropMode::Solid);
             let is_light = matches!(st.cfg.glass.mode, ThemeMode::Light)
-                || matches!(st.cfg.glass.palette_preset, ColorPalettePreset::CrystalWhite);
-            card(&mut st.cards, y, 52.0, "Mode & Frosted Surface", "Obsidian Dark or Luminous White Glassmorphism", 282.0);
-            st.hits.push(HitItem { x: re - 270.0, y: y + 12.0, w: 58.0, h: 28.0, kind: ControlKind::PillBtn { label: "Dark".into(), active: !is_light }, action: Some(Action::SetTheme(ThemeMode::Dark)) });
-            st.hits.push(HitItem { x: re - 208.0, y: y + 12.0, w: 80.0, h: 28.0, kind: ControlKind::PillBtn { label: "White Glass".into(), active: is_light }, action: Some(Action::SetTheme(ThemeMode::Light)) });
-            st.hits.push(HitItem { x: re - 122.0, y: y + 12.0, w: 54.0, h: 28.0, kind: ControlKind::PillBtn { label: "Live".into(), active: live }, action: Some(Action::SetBackdrop(BackdropMode::Auto)) });
-            st.hits.push(HitItem { x: re - 64.0, y: y + 12.0, w: 52.0, h: 28.0, kind: ControlKind::PillBtn { label: "Solid".into(), active: !live }, action: Some(Action::SetBackdrop(BackdropMode::Solid)) });
-            y += 60.0;
+                || matches!(st.cfg.glass.palette_preset, ColorPalettePreset::CrystalWhite | ColorPalettePreset::NordicIce);
+            card(&mut st.cards, y, 48.0, "Glass Surface Style", "Crystal, Acrylic, Velvet or Prism", 336.0);
+            let styles = [
+                (GlassSurfaceStyle::FrostedCrystal, "Crystal"),
+                (GlassSurfaceStyle::PureAcrylic, "Acrylic"),
+                (GlassSurfaceStyle::VelvetMatte, "Velvet"),
+                (GlassSurfaceStyle::LiquidPrism, "Prism"),
+            ];
+            for (i, &(ss, lbl)) in styles.iter().enumerate() {
+                st.hits.push(HitItem { x: re - 322.0 + i as f32 * 80.0, y: y + 10.0, w: 74.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.glass.surface_style == ss }, action: Some(Action::SetSurfaceStyle(ss)) });
+            }
+            y += 55.0;
 
-            card(&mut st.cards, y, 66.0, "Curated Color Palettes", "Instant themes for every surface", 376.0);
+            card(&mut st.cards, y, 64.0, "8 Curated Color Palettes", "Instant palettes for every surface", 372.0);
             let palettes = [
                 (ColorPalettePreset::CrystalWhite, "Crystal"),
+                (ColorPalettePreset::NordicIce, "Nordic"),
                 (ColorPalettePreset::ObsidianGlass, "Obsidian"),
                 (ColorPalettePreset::AuroraSlate, "Aurora"),
                 (ColorPalettePreset::RoseQuartz, "Rose"),
@@ -383,24 +392,33 @@ fn rebuild_layout(st: &mut StudioState) {
                 let col = i % 4;
                 st.hits.push(HitItem {
                     x: re - 356.0 + col as f32 * 88.0,
-                    y: y + 7.0 + row as f32 * 28.0,
+                    y: y + 6.0 + row as f32 * 28.0,
                     w: 82.0,
                     h: 24.0,
                     kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.glass.palette_preset == pp },
                     action: Some(Action::SetPalette(pp)),
                 });
             }
-            y += 74.0;
+            y += 71.0;
 
-            card(&mut st.cards, y, 50.0, "Glass Opacity", "Translucency of frosted surfaces", 214.0);
-            slider(&mut st.hits, y, 50.0, SliderKind::Opacity, (st.cfg.glass.tint_opacity - 0.30) / 0.65, format!("{:.0}%", st.cfg.glass.tint_opacity * 100.0));
-            y += 58.0;
+            card(&mut st.cards, y, 48.0, "Custom 2-Stop Color Gradient", "Blend dual accent hues across frosted surfaces", 316.0);
+            st.hits.push(HitItem { x: re - 306.0, y: y + 10.0, w: 54.0, h: 28.0, kind: ControlKind::PillBtn { label: if st.cfg.glass.gradient_enabled { "On" } else { "Off" }.into(), active: st.cfg.glass.gradient_enabled }, action: Some(Action::ToggleGradient) });
+            for (i, lbl) in ["Ocean", "Sunset", "Mint", "Prism"].iter().enumerate() {
+                st.hits.push(HitItem { x: re - 246.0 + i as f32 * 60.0, y: y + 10.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: (*lbl).into(), active: false }, action: Some(Action::SetGradientPreset(i)) });
+            }
+            y += 55.0;
 
-            card(&mut st.cards, y, 50.0, "White Crystal Frost Sheen", "Luminous specular highlight & bright crystal rim", 214.0);
-            slider(&mut st.hits, y, 50.0, SliderKind::WhiteFrost, st.cfg.glass.white_glass_frost, format!("{:.0}%", st.cfg.glass.white_glass_frost * 100.0));
-            y += 58.0;
+            card(&mut st.cards, y, 48.0, "Mode & Glass Opacity", "Dark / White Glass plus translucency level", 344.0);
+            st.hits.push(HitItem { x: re - 336.0, y: y + 10.0, w: 54.0, h: 28.0, kind: ControlKind::PillBtn { label: "Dark".into(), active: !is_light }, action: Some(Action::SetTheme(ThemeMode::Dark)) });
+            st.hits.push(HitItem { x: re - 278.0, y: y + 10.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "White".into(), active: is_light }, action: Some(Action::SetTheme(ThemeMode::Light)) });
+            slider(&mut st.hits, y, 48.0, SliderKind::Opacity, (st.cfg.glass.tint_opacity - 0.30) / 0.65, format!("{:.0}%", st.cfg.glass.tint_opacity * 100.0));
+            y += 55.0;
 
-            card(&mut st.cards, y, 52.0, "Hover Animation Style", "Dock icon & island hover motion", 316.0);
+            card(&mut st.cards, y, 48.0, "White Crystal Frost Sheen", "Specular top highlight & bright crystal rim", 214.0);
+            slider(&mut st.hits, y, 48.0, SliderKind::WhiteFrost, st.cfg.glass.white_glass_frost, format!("{:.0}%", st.cfg.glass.white_glass_frost * 100.0));
+            y += 55.0;
+
+            card(&mut st.cards, y, 48.0, "Hover Animation Style", "Dock icon & island hover motion", 316.0);
             let hovers = [
                 (HoverAnimationStyle::Wave, "Wave"),
                 (HoverAnimationStyle::Bounce, "Bounce"),
@@ -409,11 +427,11 @@ fn rebuild_layout(st: &mut StudioState) {
                 (HoverAnimationStyle::Minimal, "Minimal"),
             ];
             for (i, &(hs, lbl)) in hovers.iter().enumerate() {
-                st.hits.push(HitItem { x: re - 308.0 + i as f32 * 60.0, y: y + 12.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.motion.hover_style == hs }, action: Some(Action::SetHoverStyle(hs)) });
+                st.hits.push(HitItem { x: re - 308.0 + i as f32 * 60.0, y: y + 10.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.motion.hover_style == hs }, action: Some(Action::SetHoverStyle(hs)) });
             }
-            y += 60.0;
+            y += 55.0;
 
-            card(&mut st.cards, y, 52.0, "Motion Physics", "Interruptible native Rust springs", 316.0);
+            card(&mut st.cards, y, 48.0, "Motion Physics", "Interruptible native Rust springs", 316.0);
             let motions = [
                 (MotionPreset::Snappy, "Snappy"),
                 (MotionPreset::Silky, "Silky"),
@@ -422,12 +440,12 @@ fn rebuild_layout(st: &mut StudioState) {
                 (MotionPreset::Instant, "Instant"),
             ];
             for (i, &(m, lbl)) in motions.iter().enumerate() {
-                st.hits.push(HitItem { x: re - 308.0 + i as f32 * 60.0, y: y + 12.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.motion.preset == m }, action: Some(Action::SetMotion(m)) });
+                st.hits.push(HitItem { x: re - 308.0 + i as f32 * 60.0, y: y + 10.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.motion.preset == m }, action: Some(Action::SetMotion(m)) });
             }
-            y += 60.0;
+            y += 55.0;
 
-            card(&mut st.cards, y, 50.0, "Hover Wave Magnify", "Peak icon zoom scale under pointer", 214.0);
-            slider(&mut st.hits, y, 50.0, SliderKind::HoverMagnify, (st.cfg.motion.hover_magnify - 1.0) / 0.35, format!("{:.2}x", st.cfg.motion.hover_magnify));
+            card(&mut st.cards, y, 48.0, "Hover Wave Magnify", "Peak icon zoom scale under pointer", 214.0);
+            slider(&mut st.hits, y, 48.0, SliderKind::HoverMagnify, (st.cfg.motion.hover_magnify - 1.0) / 0.35, format!("{:.2}x", st.cfg.motion.hover_magnify));
         }
         StudioTab::Bar => {
             card(&mut st.cards, y, 48.0, "Screen Edge", "Place the floating glass bar on any monitor edge", 262.0);
@@ -468,7 +486,12 @@ fn rebuild_layout(st: &mut StudioState) {
             slider(&mut st.hits, y, 48.0, SliderKind::BarOpacity, (st.cfg.glass.bar_opacity - 0.15) / 0.85, format!("{:.0}%", st.cfg.glass.bar_opacity * 100.0));
             y += 55.0;
 
-            card(&mut st.cards, y, 48.0, "Bar Height", "Compact 38px to roomy 64px", 214.0);
+            card(&mut st.cards, y, 48.0, "Middle-Click App Icon", "Close window (browser-tab style) or launch new window", 220.0);
+            st.hits.push(HitItem { x: re - 208.0, y: y + 10.0, w: 96.0, h: 28.0, kind: ControlKind::PillBtn { label: "Close App".into(), active: st.cfg.geometry.middle_click_action == MiddleClickAction::CloseWindow }, action: Some(Action::SetMiddleClick(MiddleClickAction::CloseWindow)) });
+            st.hits.push(HitItem { x: re - 106.0, y: y + 10.0, w: 96.0, h: 28.0, kind: ControlKind::PillBtn { label: "New Window".into(), active: st.cfg.geometry.middle_click_action == MiddleClickAction::NewInstance }, action: Some(Action::SetMiddleClick(MiddleClickAction::NewInstance)) });
+            y += 55.0;
+
+            card(&mut st.cards, y, 48.0, "Bar Height & Radius", "Adjust bar height (38–64px)", 214.0);
             slider(&mut st.hits, y, 48.0, SliderKind::BarHeight, (st.cfg.geometry.height - 38.0) / 26.0, format!("{:.0} px", st.cfg.geometry.height));
             y += 55.0;
 
@@ -557,8 +580,8 @@ fn rebuild_layout(st: &mut StudioState) {
                 &mut st.cards,
                 y,
                 60.0,
-                "Glaze v2.1.0 • GNU GPL-3.0",
-                &format!("Startup time: {boot_ms} ms • Active uptime: {}m {}s • Inspired by fursonek/smooth", up_s / 60, up_s % 60),
+                "Glaze v3.0.0 • GNU GPL-3.0",
+                &format!("Startup: {boot_ms} ms • Uptime: {}m {}s • Win+Alt+H/T/N/B/D/V/Space/E", up_s / 60, up_s % 60),
                 20.0,
             );
             y += 70.0;
@@ -587,7 +610,7 @@ fn paint_studio(st: &StudioState) {
     let rw = WIN_W - rx - 22.0;
 
     st.surface.paint(|p| {
-        paint_crystal_chrome(p, WIN_W, WIN_H, 18.0, pal, st.cfg.glass.white_glass_frost);
+        paint_crystal_chrome_cfg(p, WIN_W, WIN_H, 18.0, pal, &st.cfg);
 
         // Translucent left sidebar panel + divider
         p.fill(
@@ -703,11 +726,10 @@ fn apply_action(st: &mut StudioState, act: Action) -> StudioPost {
             };
             st.cfg.glass.accent_override = None;
         }
-        Action::SetBackdrop(b) => st.cfg.glass.backdrop = b,
         Action::SetPalette(pp) => {
             st.cfg.glass.palette_preset = pp;
             st.cfg.glass.accent_override = None;
-            st.cfg.glass.mode = if matches!(pp, ColorPalettePreset::CrystalWhite) {
+            st.cfg.glass.mode = if matches!(pp, ColorPalettePreset::CrystalWhite | ColorPalettePreset::NordicIce) {
                 ThemeMode::Light
             } else {
                 ThemeMode::Dark
@@ -715,11 +737,32 @@ fn apply_action(st: &mut StudioState, act: Action) -> StudioPost {
             st.cfg.glass.use_wallpaper_palette = matches!(pp, ColorPalettePreset::AutoWallpaper);
             st.status = format!("Applied palette -> {pp:?}");
         }
+        Action::SetSurfaceStyle(ss) => {
+            st.cfg.glass.surface_style = ss;
+            st.status = format!("Glass surface -> {ss:?}");
+        }
+        Action::ToggleGradient => {
+            st.cfg.glass.gradient_enabled = !st.cfg.glass.gradient_enabled;
+            st.status = if st.cfg.glass.gradient_enabled { "2-stop gradient wash enabled.".into() } else { "2-stop gradient wash disabled.".into() };
+        }
+        Action::SetGradientPreset(idx) => {
+            let (s, e, name) = match idx {
+                0 => ("#38BDF8", "#818CF8", "Ocean"),
+                1 => ("#F472B6", "#F59E0B", "Sunset"),
+                2 => ("#34D399", "#38BDF8", "Mint"),
+                _ => ("#A855F7", "#38BDF8", "Prism"),
+            };
+            st.cfg.glass.gradient_enabled = true;
+            st.cfg.glass.gradient_start = s.into();
+            st.cfg.glass.gradient_end = e.into();
+            st.status = format!("Applied {name} gradient ({s} -> {e}).");
+        }
         Action::SetHoverStyle(hs) => st.cfg.motion.hover_style = hs,
         Action::SetMotion(m) => st.cfg.motion.preset = m,
         Action::SetEdge(e) => st.cfg.geometry.edge = e,
         Action::SetMonitorFilter(mf) => st.cfg.geometry.monitor_app_filter = mf,
         Action::SetScrollAction(sa) => st.cfg.geometry.scroll_action = sa,
+        Action::SetMiddleClick(mc) => st.cfg.geometry.middle_click_action = mc,
         Action::SetFocusMinutes(m) => st.cfg.home_panel.focus_minutes = m,
         Action::SetProfile(idx) => {
             if let Some(p) = st.cfg.profiles.get(idx) {

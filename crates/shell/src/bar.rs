@@ -6,7 +6,7 @@
 
 use crate::config_io;
 use crate::popovers::{self, PopoverData, PopoverKind};
-use crate::theme_palettes::{build_glaze_palette, paint_crystal_chrome};
+use crate::theme_palettes::{build_glaze_palette, paint_crystal_chrome_cfg};
 use crate::{clipboard_ui, palette_ui, studio};
 use smooth_compose::{Align, Backdrop, Gfx, Glass, GlassStyle, Layer, Shape, TextStyle};
 use smooth_motion::{Animated, Spring};
@@ -16,7 +16,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use win10ui_core::config::{
-    BackdropMode, BarScrollAction, Config, HoverAnimationStyle, IslandId, MonitorAppFilter,
+    BackdropMode, BarScrollAction, Config, HoverAnimationStyle, IslandId, MiddleClickAction,
+    MonitorAppFilter,
 };
 use win10ui_core::layout::{compute_bar_layout, BarLayout, IslandSize};
 use win10ui_core::snap::SnapZone;
@@ -32,9 +33,12 @@ use win10ui_platform::{
     media::{self, MediaNowPlaying},
     monitors,
     network::{self, NetworkSampler, NetworkSpeed},
+    notifications::NotificationStore,
     probe,
     screenshot_stash::ScreenshotWatcher,
-    snap, stats, taskbar, wallpaper, win_key,
+    snap, stats, taskbar,
+    tray_procs::{self, BackgroundApp},
+    wallpaper, win_key,
     windows as win_enum,
 };
 use windows::core::{w, Interface};
@@ -51,16 +55,17 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS,
-    MOD_ALT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT, VK_A, VK_C, VK_CONTROL, VK_DOWN, VK_E, VK_H,
-    VK_LEFT, VK_P, VK_RIGHT, VK_SPACE, VK_T, VK_UP, VK_V,
+    MOD_ALT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT, VK_A, VK_B, VK_C, VK_CONTROL, VK_D, VK_DOWN,
+    VK_E, VK_H, VK_LEFT, VK_N, VK_P, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_T, VK_UP, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     KillTimer, PostQuitMessage, RegisterClassW, SetTimer, SetWindowPos, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, MSG,
     SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows_numerics::Vector3;
 
@@ -81,6 +86,10 @@ const HK_CLIPBOARD: i32 = 109;
 const HK_QUICK_SETTINGS: i32 = 110;
 const HK_TOGGLE_BAR: i32 = 111;
 const HK_CLICK_THROUGH: i32 = 112;
+const HK_ACTION_CENTER: i32 = 113;
+const HK_TRAY_MANAGER: i32 = 114;
+const HK_CALENDAR: i32 = 115;
+const HK_WIN_APP_BASE: i32 = 120; // 120..=128 for Win+1..9
 
 // Segoe MDL2 Assets glyphs (native on every Win10 & Win11)
 const ICON_GRID: char = '\u{F0E2}';
@@ -93,7 +102,29 @@ const ICON_MUTE: char = '\u{E74F}';
 const ICON_GEAR: char = '\u{E713}';
 const ICON_TIMER: char = '\u{E916}';
 const ICON_NET: char = '\u{E839}';
+const ICON_CHEVRON_UP: char = '\u{E70E}';
+const ICON_BELL: char = '\u{EA8F}';
 const ICON_APP_FALLBACK: char = '\u{E737}';
+
+#[derive(Clone, Debug, Default)]
+pub enum TimerState {
+    #[default]
+    Idle,
+    Running {
+        end: Instant,
+        total_secs: u64,
+        label: String,
+    },
+    Paused {
+        remaining_secs: u64,
+        total_secs: u64,
+        label: String,
+    },
+    Done {
+        label: String,
+        finished_at: Instant,
+    },
+}
 
 struct IslandSlot {
     id: IslandId,
@@ -150,17 +181,20 @@ struct ShellState {
     ai_accounts: Vec<AiAccount>,
     displays: Vec<DisplayBrightness>,
     installed_apps: Vec<InstalledApp>,
+    background_apps: Vec<BackgroundApp>,
+    notifications: NotificationStore,
     media: Option<MediaNowPlaying>,
     screenshots: ScreenshotWatcher,
     audio: audio::AudioState,
     windows: Vec<win_enum::AppWindow>,
     icons: IconCache,
     custom_values: Vec<(String, String, bool)>,
-    timer_end: Option<(Instant, String)>,
+    timer: TimerState,
     win_cycle_idx: usize,
     manual_hidden: bool,
     in_fullscreen_yield: bool,
     anim_timer_on: bool,
+    last_render_sig: String,
     last_slow_poll: Instant,
     last_very_slow_poll: Instant,
 }
@@ -187,18 +221,101 @@ pub fn session_telemetry() -> (u64, u64) {
 }
 
 pub fn toggle_bar_visibility() {
-    STATE.with(|cell| {
+    let hwnds: Vec<(HWND, bool)> = STATE.with(|cell| {
         if let Some(sh) = cell.borrow_mut().as_mut() {
             sh.manual_hidden = !sh.manual_hidden;
-            for ov in &sh.overlays {
-                let cmd = if sh.manual_hidden { SW_HIDE } else { SW_SHOWNOACTIVATE };
-                unsafe {
-                    let _ = ShowWindow(ov.hwnd, cmd);
-                }
-            }
-            if sh.manual_hidden {
-                popovers::close_popover();
-            }
+            let hidden = sh.manual_hidden;
+            sh.overlays.iter().map(|o| (o.hwnd, hidden)).collect()
+        } else {
+            Vec::new()
+        }
+    });
+    for (h, hidden) in hwnds {
+        unsafe {
+            let _ = ShowWindow(h, if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        }
+        if hidden {
+            popovers::close_popover();
+        }
+    }
+}
+
+pub fn current_timer_state() -> TimerState {
+    STATE.with(|c| c.borrow().as_ref().map(|s| s.timer.clone()).unwrap_or_default())
+}
+
+pub fn pause_or_resume_timer() {
+    STATE.with(|cell| {
+        if let Some(sh) = cell.borrow_mut().as_mut() {
+            let now = Instant::now();
+            sh.timer = match &sh.timer {
+                TimerState::Running { end, total_secs, label } => TimerState::Paused {
+                    remaining_secs: end.saturating_duration_since(now).as_secs().max(1),
+                    total_secs: *total_secs,
+                    label: label.clone(),
+                },
+                TimerState::Paused { remaining_secs, total_secs, label } => TimerState::Running {
+                    end: now + Duration::from_secs(*remaining_secs),
+                    total_secs: *total_secs,
+                    label: label.clone(),
+                },
+                other => other.clone(),
+            };
+            sh.last_render_sig.clear();
+            repaint_all_overlays(sh);
+        }
+    });
+}
+
+pub fn add_timer_minutes(minutes: u32) {
+    STATE.with(|cell| {
+        if let Some(sh) = cell.borrow_mut().as_mut() {
+            let add = minutes as u64 * 60;
+            sh.timer = match &sh.timer {
+                TimerState::Running { end, total_secs, label } => TimerState::Running {
+                    end: *end + Duration::from_secs(add),
+                    total_secs: *total_secs + add,
+                    label: label.clone(),
+                },
+                TimerState::Paused { remaining_secs, total_secs, label } => TimerState::Paused {
+                    remaining_secs: *remaining_secs + add,
+                    total_secs: *total_secs + add,
+                    label: label.clone(),
+                },
+                other => other.clone(),
+            };
+            sh.last_render_sig.clear();
+            repaint_all_overlays(sh);
+        }
+    });
+}
+
+pub fn stop_timer() {
+    STATE.with(|cell| {
+        if let Some(sh) = cell.borrow_mut().as_mut() {
+            sh.timer = TimerState::Idle;
+            sh.last_render_sig.clear();
+            repaint_all_overlays(sh);
+        }
+    });
+}
+
+pub fn dismiss_notification(id: u64) {
+    STATE.with(|cell| {
+        if let Some(sh) = cell.borrow_mut().as_mut() {
+            sh.notifications.dismiss(id);
+            sh.last_render_sig.clear();
+            repaint_all_overlays(sh);
+        }
+    });
+}
+
+pub fn clear_all_notifications() {
+    STATE.with(|cell| {
+        if let Some(sh) = cell.borrow_mut().as_mut() {
+            sh.notifications.clear_all();
+            sh.last_render_sig.clear();
+            repaint_all_overlays(sh);
         }
     });
 }
@@ -324,6 +441,9 @@ pub fn run_bar(
         };
         let media = media::poll_now_playing();
         let screenshots = ScreenshotWatcher::new();
+        if cfg.clipboard.enabled {
+            clipboard_ui::poll_clipboard_history(cfg.clipboard.max_items);
+        }
         let aud = audio::get_audio_state().unwrap_or_default();
         let wins = win_enum::list_windows();
         let elapsed_ms = sample_t0.elapsed().as_millis() as u64;
@@ -378,17 +498,20 @@ pub fn run_bar(
             ai_accounts,
             displays: Vec::new(),
             installed_apps: Vec::new(),
+            background_apps: Vec::new(),
+            notifications: NotificationStore::default(),
             media,
             screenshots,
             audio: aud,
             windows: wins,
             icons: IconCache::default(),
             custom_values: Vec::new(),
-            timer_end: None,
+            timer: TimerState::Idle,
             win_cycle_idx: 0,
             manual_hidden: false,
             in_fullscreen_yield: false,
             anim_timer_on: false,
+            last_render_sig: String::new(),
             last_slow_poll: Instant::now() - Duration::from_secs(5),
             last_very_slow_poll: Instant::now(),
         };
@@ -401,14 +524,18 @@ pub fn run_bar(
         // Record true time-to-first-visible-bar BEFORE heavier Start Menu icon & DDC/CI hardware scans
         shell.startup_ms = startup_t0.elapsed().as_millis() as u64;
 
-        // Now populate hardware DDC/CI monitor brightness and installed Start Menu apps (up to 64 for search!)
+        // Populate initial installed apps + DDC/CI monitors (if QuickSettings/Start/Tray needed)
         shell.displays = brightness::query_all_monitors_brightness();
         shell.installed_apps = apps::scan_installed_apps(64);
+        if matches!(open_popover, Some(PopoverKind::TrayManager)) {
+            shell.background_apps = tray_procs::snapshot_background_apps(10);
+        }
         let enable_win_hook = !shell.try_mode && shell.cfg.replace_win_key && smoke_ms.is_none();
         if enable_win_hook {
             win_key::install(primary_hwnd.0 as isize, true);
         }
 
+        let reg_win_nums = !shell.try_mode && smoke_ms.is_none();
         STATE.with(|cell| *cell.borrow_mut() = Some(shell));
 
         let mod_wa = HOT_KEY_MODIFIERS(MOD_WIN.0 | MOD_ALT.0);
@@ -424,8 +551,18 @@ pub fn run_bar(
         let _ = RegisterHotKey(Some(primary_hwnd), HK_QUICK_SETTINGS, mod_wa, VK_A.0 as u32);
         let _ = RegisterHotKey(Some(primary_hwnd), HK_TOGGLE_BAR, mod_wa, VK_H.0 as u32);
         let _ = RegisterHotKey(Some(primary_hwnd), HK_CLICK_THROUGH, mod_wa, VK_T.0 as u32);
+        let _ = RegisterHotKey(Some(primary_hwnd), HK_ACTION_CENTER, mod_wa, VK_N.0 as u32);
+        let _ = RegisterHotKey(Some(primary_hwnd), HK_TRAY_MANAGER, mod_wa, VK_B.0 as u32);
+        let _ = RegisterHotKey(Some(primary_hwnd), HK_CALENDAR, mod_wa, VK_D.0 as u32);
+        if reg_win_nums {
+            for idx in 0..9i32 {
+                let vk = 0x31u32 + idx as u32; // '1'..'9'
+                let _ = RegisterHotKey(Some(primary_hwnd), HK_WIN_APP_BASE + idx, MOD_WIN, vk);
+            }
+        }
 
-        let _ = SetTimer(Some(primary_hwnd), TIMER_TICK, 500, None);
+        // 1 Hz timer (low idle CPU) + dirty-flag repainting
+        let _ = SetTimer(Some(primary_hwnd), TIMER_TICK, 1000, None);
         if let Some(ms) = smoke_ms {
             let _ = SetTimer(Some(primary_hwnd), TIMER_SMOKE, ms.max(100) as u32, None);
         }
@@ -437,25 +574,36 @@ pub fn run_bar(
             palette_ui::open_palette_with_options(!no_autoclose, palette_query);
         }
         if let Some(pk) = open_popover {
-            STATE.with(|cell| {
-                if let Some(sh) = cell.borrow().as_ref() {
-                    let mon = &sh.overlays[0].monitor;
-                    let ax = (mon.physical_rect.left + mon.physical_rect.right) / 2;
-                    let ay = mon.physical_rect.bottom - 94;
-                    popovers::toggle_popover(
-                        &sh.gfx,
+            let open_info = STATE.with(|cell| {
+                cell.borrow().as_ref().map(|sh| {
+                    let ov = &sh.overlays[0];
+                    let mon = &ov.monitor;
+                    let scale = mon.rect.scale;
+                    let bar_top = ov
+                        .slots
+                        .first()
+                        .map(|s| ((ov.overlay_origin_dip.1 + s.local_rect.y) * scale).round() as i32)
+                        .unwrap_or(mon.physical_rect.bottom - 58);
+                    let ax = if matches!(pk, PopoverKind::ActionCenter) {
+                        0
+                    } else {
+                        (mon.physical_rect.left + mon.physical_rect.right) / 2
+                    };
+                    (
+                        sh.gfx.clone(),
                         sh.palette,
-                        pk,
                         ax,
-                        ay,
+                        bar_top,
                         mon.physical_rect.left,
                         mon.physical_rect.right,
-                        mon.rect.scale,
-                        !no_autoclose,
+                        scale,
                         snapshot_popover_data(sh),
-                    );
-                }
+                    )
+                })
             });
+            if let Some((gfx, pal, ax, ay, ml, mr, scale, data)) = open_info {
+                popovers::toggle_popover(&gfx, pal, pk, ax, ay, ml, mr, scale, !no_autoclose, data);
+            }
         }
 
         let mut msg = MSG::default();
@@ -478,8 +626,14 @@ pub fn run_bar(
             HK_QUICK_SETTINGS,
             HK_TOGGLE_BAR,
             HK_CLICK_THROUGH,
+            HK_ACTION_CENTER,
+            HK_TRAY_MANAGER,
+            HK_CALENDAR,
         ] {
             let _ = UnregisterHotKey(Some(primary_hwnd), hk);
+        }
+        for idx in 0..9i32 {
+            let _ = UnregisterHotKey(Some(primary_hwnd), HK_WIN_APP_BASE + idx);
         }
         let _ = KillTimer(Some(primary_hwnd), TIMER_TICK);
         let _ = KillTimer(Some(primary_hwnd), TIMER_ANIM);
@@ -491,7 +645,13 @@ pub fn run_bar(
 pub fn trigger_timer_from_palette(minutes: u32, label: String) {
     STATE.with(|cell| {
         if let Some(sh) = cell.borrow_mut().as_mut() {
-            sh.timer_end = Some((Instant::now() + Duration::from_secs(minutes as u64 * 60), label));
+            let secs = minutes as u64 * 60;
+            sh.timer = TimerState::Running {
+                end: Instant::now() + Duration::from_secs(secs),
+                total_secs: secs,
+                label,
+            };
+            sh.last_render_sig.clear();
             repaint_all_overlays(sh);
         }
     });
@@ -509,6 +669,9 @@ fn snapshot_popover_data(sh: &ShellState) -> PopoverData {
         audio: sh.audio,
         displays: sh.displays.clone(),
         installed_apps: sh.installed_apps.clone(),
+        background_apps: sh.background_apps.clone(),
+        notifications: sh.notifications.items.clone(),
+        timer: sh.timer.clone(),
         media: sh.media.clone(),
         screenshots: sh.screenshots.history.clone(),
         clipboard_items: clipboard_ui::snapshot_history(),
@@ -628,7 +791,9 @@ fn compute_island_sizes(
             IslandId::Apps => (44.0 + app_slots as f32 * icon_pitch + 14.0).min(490.0),
             IslandId::Stats => 190.0,
             IslandId::AiLimits => (ai_count.clamp(1, 4) as f32 * 24.0 + 22.0).max(52.0),
-            IslandId::QuickSettings => 74.0,
+            IslandId::QuickSettings => 132.0,
+            IslandId::Tray => 42.0,
+            IslandId::Notifications => 42.0,
             IslandId::Profile => 78.0,
             IslandId::Studio => 46.0,
             IslandId::Custom(_) => 108.0,
@@ -740,7 +905,6 @@ fn repaint_all_overlays(sh: &mut ShellState) {
     let pal = sh.palette;
     let icon_size = sh.cfg.geometry.icon_size;
     let ui_scale = sh.cfg.glass.ui_scale;
-    let frost = sh.cfg.glass.white_glass_frost;
     let hover_style = sh.cfg.motion.hover_style;
 
     // Pre-fetch window icons so each monitor can filter cleanly without borrowing `sh.icons` inside the loop
@@ -809,8 +973,8 @@ fn repaint_all_overlays(sh: &mut ShellState) {
             }
 
             let _ = slot.layer.paint(w, h, scale, |p| {
-                // Glaze v2.0 signature Frosted Crystal Prism sheen + white crystal rim + top accent hair-line
-                paint_crystal_chrome(p, w, h, sh.cfg.geometry.corner_radius, pal, frost);
+                // Glaze v3.0 surface chrome (Frosted Crystal / Pure Acrylic / Velvet Matte / Liquid Prism + optional Gradient)
+                paint_crystal_chrome_cfg(p, w, h, sh.cfg.geometry.corner_radius, pal, &sh.cfg);
 
                 if glow_t > 0.01 {
                     let (fill_a, stroke_a) = match hover_style {
@@ -907,10 +1071,19 @@ fn repaint_all_overlays(sh: &mut ShellState) {
                                 rect(38.0, h * 0.48, w - 48.0, h * 0.45),
                                 TextStyle { size: 10.0 * ui_scale, weight: 500, align: Align::Left, color: pal.dim, wrap: false },
                             );
-                        } else if let Some((end, ref lbl)) = sh.timer_end {
-                            let rem = end.saturating_duration_since(Instant::now()).as_secs();
-                            p.icon(ICON_TIMER, rect(12.0, 0.0, 24.0, h), 14.0, pal.accent);
-                            let txt = if rem == 0 { format!("{lbl} Done!") } else { format!("{lbl}  {:02}:{:02}", rem / 60, rem % 60) };
+                        } else if !matches!(sh.timer, TimerState::Idle) {
+                            let (txt, col) = match &sh.timer {
+                                TimerState::Running { end, label, .. } => {
+                                    let rem = end.saturating_duration_since(Instant::now()).as_secs();
+                                    (format!("{label}  {:02}:{:02}", rem / 60, rem % 60), pal.accent)
+                                }
+                                TimerState::Paused { remaining_secs, label, .. } => {
+                                    (format!("{label} (Paused) {:02}:{:02}", remaining_secs / 60, remaining_secs % 60), pal.dim)
+                                }
+                                TimerState::Done { label, .. } => (format!("{label} Done!"), pal.warn),
+                                TimerState::Idle => (String::new(), pal.accent),
+                            };
+                            p.icon(ICON_TIMER, rect(12.0, 0.0, 24.0, h), 14.0, col);
                             p.text(
                                 &txt,
                                 rect(38.0, 0.0, w - 48.0, h),
@@ -1005,14 +1178,31 @@ fn repaint_all_overlays(sh: &mut ShellState) {
                         }
                     }
                     IslandId::QuickSettings => {
+                        // 3-zone right-side control island: [^ Tray] | [Vol % Quick] | [Bell Action Center]
+                        p.icon(ICON_CHEVRON_UP, rect(4.0, 0.0, 24.0, h), 11.5, pal.dim);
+                        p.fill(rect(30.0, 13.0, 1.0, h - 26.0), 0.5, pal.line);
+
                         let glyph = if sh.audio.muted { ICON_MUTE } else { ICON_VOLUME };
                         let col = if sh.audio.muted { pal.warn } else { pal.text };
-                        p.icon(glyph, rect(8.0, 0.0, 24.0, h), 14.0, col);
+                        p.icon(glyph, rect(35.0, 0.0, 22.0, h), 13.5, col);
                         p.text(
                             &format!("{}%", sh.audio.volume_percent),
-                            rect(33.0, 0.0, w - 38.0, h),
-                            TextStyle { size: 11.5 * ui_scale, weight: 600, align: Align::Left, color: pal.text, wrap: false },
+                            rect(58.0, 0.0, 38.0, h),
+                            TextStyle { size: 11.2 * ui_scale, weight: 600, align: Align::Left, color: pal.text, wrap: false },
                         );
+
+                        p.fill(rect(98.0, 13.0, 1.0, h - 26.0), 0.5, pal.line);
+                        let bell_col = if sh.cfg.dnd { pal.dim } else if !sh.notifications.items.is_empty() { pal.accent } else { pal.text };
+                        p.icon(ICON_BELL, rect(102.0, 0.0, 24.0, h), 13.0, bell_col);
+                        if !sh.notifications.items.is_empty() && !sh.cfg.dnd {
+                            p.circle(121.0, 13.0, 3.0, pal.accent);
+                        }
+                    }
+                    IslandId::Tray => {
+                        p.icon(ICON_CHEVRON_UP, rect(0.0, 0.0, w, h), 13.0, pal.text);
+                    }
+                    IslandId::Notifications => {
+                        p.icon(ICON_BELL, rect(0.0, 0.0, w, h), 13.5, if !sh.notifications.items.is_empty() { pal.accent } else { pal.text });
                     }
                     IslandId::Stats => {
                         p.text(
@@ -1089,21 +1279,64 @@ fn hit_test_island(ov: &MonitorOverlay, x_dip: f32, y_dip: f32) -> Option<usize>
     })
 }
 
-fn handle_tick(sh: &mut ShellState) {
+fn compute_render_sig(sh: &ShellState) -> String {
+    let clk = format_clock(sh.cfg.clock_24h, sh.cfg.show_seconds);
+    let fg = sh.windows.iter().find(|w| w.is_foreground).map(|w| w.hwnd).unwrap_or(0);
+    let t_sig = match &sh.timer {
+        TimerState::Idle => 0u64,
+        TimerState::Running { end, .. } => 10_000 + end.saturating_duration_since(Instant::now()).as_secs(),
+        TimerState::Paused { remaining_secs, .. } => 20_000 + *remaining_secs,
+        TimerState::Done { .. } => 99_999,
+    };
+    format!(
+        "{clk}|{:.0}|{}|{:.0}|{}|{}|{}|{}|{}|{}|{}",
+        sh.stats.cpu_percent,
+        sh.stats.ram_percent,
+        sh.net_speed.down_kbps,
+        sh.audio.volume_percent,
+        sh.audio.muted as u8,
+        sh.windows.len(),
+        fg,
+        t_sig,
+        sh.notifications.items.len(),
+        sh.cfg.dnd as u8,
+    )
+}
+
+fn handle_tick(sh: &mut ShellState) -> Option<(PopoverData, Palette)> {
+    // Advance real TimerState (auto-transition to Done + push notification + auto-clear after 15s!)
+    let now = Instant::now();
+    match &sh.timer {
+        TimerState::Running { end, label, .. } if *end <= now => {
+            let lbl = label.clone();
+            sh.timer = TimerState::Done { label: lbl.clone(), finished_at: now };
+            if !sh.cfg.dnd {
+                sh.notifications.push("Glaze Timer", format!("{lbl} finished"), "Click Home Panel to restart or dismiss.");
+            }
+            sh.last_render_sig.clear();
+        }
+        TimerState::Done { finished_at, .. } if finished_at.elapsed() >= Duration::from_secs(15) => {
+            sh.timer = TimerState::Idle;
+            sh.last_render_sig.clear();
+        }
+        _ => {}
+    }
+
     if let Ok(meta) = std::fs::metadata(config_io::config_path()) {
         if let Ok(mtime) = meta.modified() {
             if sh.last_cfg_mtime != Some(mtime) {
                 sh.last_cfg_mtime = Some(mtime);
                 sh.cfg = config_io::load_or_create_config();
                 win_key::set_enabled(!sh.try_mode && sh.cfg.replace_win_key);
+                sh.last_render_sig.clear();
                 rebuild_all_overlays(sh, true);
-                return;
+                return popovers::is_popover_open().then(|| (snapshot_popover_data(sh), sh.palette));
             }
         }
     }
 
     if sh.manual_hidden {
-        return;
+        return None;
     }
 
     if sh.cfg.game_mode.auto_yield_fullscreen {
@@ -1129,7 +1362,8 @@ fn handle_tick(sh: &mut ShellState) {
         }
     }
 
-    if sh.last_slow_poll.elapsed() >= Duration::from_millis(1500) {
+    let mut refresh_pop = None;
+    if sh.last_slow_poll.elapsed() >= Duration::from_secs(2) {
         sh.last_slow_poll = Instant::now();
         if !(sh.in_fullscreen_yield && sh.cfg.game_mode.pause_stats_in_game) {
             if sh.cfg.clipboard.enabled {
@@ -1160,11 +1394,10 @@ fn handle_tick(sh: &mut ShellState) {
                 }
             }
 
-            // Refresh heavier metrics (top processes, disk, AI limits, display brightness) every 6s
-            if sh.last_very_slow_poll.elapsed() >= Duration::from_secs(6) {
+            // Refresh heavier metrics (top processes, disk, AI limits) every 8s — DDC/CI brightness is now on-demand only!
+            if sh.last_very_slow_poll.elapsed() >= Duration::from_secs(8) {
                 sh.last_very_slow_poll = Instant::now();
                 sh.disk = disks::sample_system_disk();
-                sh.displays = brightness::query_all_monitors_brightness();
                 let (ram, cpu) = sh.proc_sampler.sample_top();
                 sh.top_ram = ram;
                 sh.top_cpu = cpu;
@@ -1177,21 +1410,43 @@ fn handle_tick(sh: &mut ShellState) {
                 }
             }
 
-            // Keep any open popover live-updated with fresh CPU/RAM/Media/Volume
-            let data = snapshot_popover_data(sh);
-            popovers::refresh_open_popover(data, sh.palette);
+            if popovers::is_popover_open() {
+                refresh_pop = Some((snapshot_popover_data(sh), sh.palette));
+            }
 
             if sh.windows.len().min(10) != prev_count {
+                sh.last_render_sig.clear();
                 rebuild_all_overlays(sh, true);
-                return;
+                return refresh_pop;
             }
         }
+    } else if matches!(popovers::open_popover_kind(), Some(PopoverKind::Calendar | PopoverKind::HomePanel)) {
+        // Keep live ticking seconds in Calendar and live Timer countdown in HomePanel updating at 1Hz!
+        refresh_pop = Some((snapshot_popover_data(sh), sh.palette));
     }
 
-    repaint_all_overlays(sh);
+    // Dirty-flag guard: skip GPU/Direct2D repaint when nothing on the bar changed!
+    let sig = compute_render_sig(sh);
+    if sig != sh.last_render_sig {
+        sh.last_render_sig = sig;
+        repaint_all_overlays(sh);
+    }
+    refresh_pop
 }
 
 unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -1330,135 +1585,221 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            STATE.with(|cell| {
-                if let Some(sh) = cell.borrow_mut().as_mut() {
-                    let spring = active_spring(&sh.cfg);
-                    let mut click_info: Option<(IslandId, i32, i32, i32, i32, f32, bool, Option<isize>)> = None;
-                    if let Some(ov) = sh.overlays.iter_mut().find(|o| o.hwnd == hwnd) {
-                        if let Some(pi) = ov.pressed_idx.take() {
-                            if let Some(s) = ov.slots.get(pi) {
-                                let _ = s.glass.press(false, spring);
-                            }
-                        }
-                        let scale = ov.monitor.rect.scale;
-                        let xd = x as f32 / scale;
-                        let yd = y as f32 / scale;
-                        if let Some(i) = hit_test_island(ov, xd, yd) {
-                            let s = &ov.slots[i];
-                            let anchor_cx = ((ov.overlay_origin_dip.0 + s.local_rect.cx()) * scale).round() as i32;
-                            let anchor_top = ((ov.overlay_origin_dip.1 + s.local_rect.y) * scale).round() as i32;
-                            let hit_start_in_apps = matches!(s.id, IslandId::Apps) && xd <= ov.start_btn_x1;
-                            let app_hwnd = ov.app_hits.iter().find(|a| xd >= a.x0 && xd <= a.x1).map(|a| a.hwnd);
-                            click_info = Some((
-                                s.id.clone(),
-                                anchor_cx,
-                                anchor_top,
-                                ov.monitor.physical_rect.left,
-                                ov.monitor.physical_rect.right,
-                                scale,
-                                hit_start_in_apps,
-                                app_hwnd,
-                            ));
+            let shift_held = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+
+            enum ClickPost {
+                None,
+                OpenStudio,
+                FocusWindow(isize),
+                LaunchNewInstance(isize),
+                TogglePopover(Rc<Gfx>, Palette, PopoverKind, i32, i32, i32, i32, f32, PopoverData),
+            }
+
+            // CRITICAL: extract everything and DROP STATE.borrow_mut() BEFORE opening any modal/window!
+            let post = STATE.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                let Some(sh) = borrow.as_mut() else { return ClickPost::None };
+                let spring = active_spring(&sh.cfg);
+                let mut hit_data: Option<(IslandId, f32, i32, i32, i32, i32, f32, bool, Option<isize>)> = None;
+
+                if let Some(ov) = sh.overlays.iter_mut().find(|o| o.hwnd == hwnd) {
+                    if let Some(pi) = ov.pressed_idx.take() {
+                        if let Some(s) = ov.slots.get(pi) {
+                            let _ = s.glass.press(false, spring);
                         }
                     }
-                    if let Some((id, ax, ay, ml, mr, scale, hit_start, app_hwnd)) = click_info {
-                        let data = snapshot_popover_data(sh);
-                        let gfx = sh.gfx.clone();
-                        let pal = sh.palette;
-                        match id {
-                            IslandId::Memory | IslandId::Disks => popovers::toggle_popover(&gfx, pal, PopoverKind::Memory, ax, ay, ml, mr, scale, true, data),
-                            IslandId::Processor | IslandId::Stats | IslandId::Network => popovers::toggle_popover(&gfx, pal, PopoverKind::Processor, ax, ay, ml, mr, scale, true, data),
-                            IslandId::AiLimits => popovers::toggle_popover(&gfx, pal, PopoverKind::AiLimits, ax, ay, ml, mr, scale, true, data),
-                            IslandId::Pill | IslandId::Clock => popovers::toggle_popover(&gfx, pal, PopoverKind::HomePanel, ax, ay, ml, mr, scale, true, data),
-                            IslandId::Start => popovers::toggle_popover(&gfx, pal, PopoverKind::StartSearch, ax, ay, ml, mr, scale, true, data),
-                            IslandId::Apps => {
-                                if hit_start {
-                                    popovers::toggle_popover(&gfx, pal, PopoverKind::StartSearch, ax, ay, ml, mr, scale, true, data);
-                                } else if let Some(h) = app_hwnd {
-                                    win_enum::focus_or_toggle(h);
+                    let scale = ov.monitor.rect.scale;
+                    let xd = x as f32 / scale;
+                    let yd = y as f32 / scale;
+                    if let Some(i) = hit_test_island(ov, xd, yd) {
+                        let s = &ov.slots[i];
+                        let local_x = xd - s.local_rect.x;
+                        let anchor_cx = ((ov.overlay_origin_dip.0 + s.local_rect.cx()) * scale).round() as i32;
+                        let anchor_top = ((ov.overlay_origin_dip.1 + s.local_rect.y) * scale).round() as i32;
+                        let hit_start_in_apps = matches!(s.id, IslandId::Apps) && xd <= ov.start_btn_x1;
+                        let app_hwnd = ov.app_hits.iter().find(|a| xd >= a.x0 && xd <= a.x1).map(|a| a.hwnd);
+                        hit_data = Some((
+                            s.id.clone(),
+                            local_x,
+                            anchor_cx,
+                            anchor_top,
+                            ov.monitor.physical_rect.left,
+                            ov.monitor.physical_rect.right,
+                            scale,
+                            hit_start_in_apps,
+                            app_hwnd,
+                        ));
+                    }
+                }
+
+                let Some((id, local_x, ax, ay, ml, mr, scale, hit_start, app_hwnd)) = hit_data else {
+                    return ClickPost::None;
+                };
+
+                match id {
+                    IslandId::Profile => {
+                        sh.cfg.cycle_profile();
+                        let _ = config_io::save_config(&sh.cfg);
+                        rebuild_all_overlays(sh, true);
+                        ClickPost::None
+                    }
+                    IslandId::Studio => ClickPost::OpenStudio,
+                    IslandId::Apps if !hit_start => {
+                        if let Some(h) = app_hwnd {
+                            if shift_held { ClickPost::LaunchNewInstance(h) } else { ClickPost::FocusWindow(h) }
+                        } else {
+                            ClickPost::None
+                        }
+                    }
+                    IslandId::Custom(_) => ClickPost::None,
+                    other => {
+                        let pk = match other {
+                            IslandId::Memory | IslandId::Disks => PopoverKind::Memory,
+                            IslandId::Processor | IslandId::Stats | IslandId::Network => PopoverKind::Processor,
+                            IslandId::AiLimits => PopoverKind::AiLimits,
+                            IslandId::Clock => PopoverKind::Calendar,
+                            IslandId::Pill => PopoverKind::HomePanel,
+                            IslandId::Start | IslandId::Apps => PopoverKind::StartSearch,
+                            IslandId::Tray => PopoverKind::TrayManager,
+                            IslandId::Notifications => PopoverKind::ActionCenter,
+                            IslandId::QuickSettings => {
+                                if local_x < 31.0 {
+                                    PopoverKind::TrayManager
+                                } else if local_x > 97.0 {
+                                    PopoverKind::ActionCenter
+                                } else {
+                                    PopoverKind::QuickSettings
                                 }
                             }
-                            IslandId::QuickSettings => popovers::toggle_popover(&gfx, pal, PopoverKind::QuickSettings, ax, ay, ml, mr, scale, true, data),
-                            IslandId::Profile => {
-                                sh.cfg.cycle_profile();
-                                let _ = config_io::save_config(&sh.cfg);
-                                rebuild_all_overlays(sh, true);
-                                return;
-                            }
-                            IslandId::Studio => studio::open_studio_window(),
-                            IslandId::Custom(_) => {}
+                            _ => PopoverKind::HomePanel,
+                        };
+                        // Lazy on-demand refresh for hardware DDC/CI brightness & active background processes!
+                        if pk == PopoverKind::QuickSettings {
+                            sh.displays = brightness::query_all_monitors_brightness();
+                        } else if pk == PopoverKind::TrayManager {
+                            sh.background_apps = tray_procs::snapshot_background_apps(10);
                         }
-                        repaint_all_overlays(sh);
+                        let eff_ax = if pk == PopoverKind::ActionCenter { 0 } else { ax };
+                        ClickPost::TogglePopover(
+                            sh.gfx.clone(),
+                            sh.palette,
+                            pk,
+                            eff_ax,
+                            ay,
+                            ml,
+                            mr,
+                            scale,
+                            snapshot_popover_data(sh),
+                        )
                     }
                 }
             });
+
+            match post {
+                ClickPost::None => {}
+                ClickPost::OpenStudio => studio::open_studio_window(),
+                ClickPost::FocusWindow(h) => win_enum::focus_or_toggle(h),
+                ClickPost::LaunchNewInstance(h) => {
+                    if let Some(exe) = query_hwnd_exe_path(h) {
+                        let _ = std::process::Command::new(exe).spawn();
+                    }
+                }
+                ClickPost::TogglePopover(gfx, pal, pk, ax, ay, ml, mr, scale, data) => {
+                    popovers::toggle_popover(&gfx, pal, pk, ax, ay, ml, mr, scale, true, data);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MBUTTONUP => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let verb = STATE.with(|cell| {
+                let borrow = cell.borrow();
+                let sh = borrow.as_ref()?;
+                let ov = sh.overlays.iter().find(|o| o.hwnd == hwnd)?;
+                let xd = x as f32 / ov.monitor.rect.scale;
+                let app_hwnd = ov.app_hits.iter().find(|a| xd >= a.x0 && xd <= a.x1)?.hwnd;
+                Some((app_hwnd, sh.cfg.geometry.middle_click_action))
+            });
+            if let Some((app_hwnd, action)) = verb {
+                match action {
+                    MiddleClickAction::CloseWindow => win_enum::close_window(app_hwnd),
+                    MiddleClickAction::NewInstance => {
+                        if let Some(exe) = query_hwnd_exe_path(app_hwnd) {
+                            let _ = std::process::Command::new(exe).spawn();
+                        }
+                    }
+                }
+            }
             LRESULT(0)
         }
         WM_RBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
-            STATE.with(|cell| {
-                let close_target = cell.borrow().as_ref().and_then(|sh| {
+            let close_target = STATE.with(|cell| {
+                cell.borrow().as_ref().and_then(|sh| {
                     let ov = sh.overlays.iter().find(|o| o.hwnd == hwnd)?;
                     let xd = x as f32 / ov.monitor.rect.scale;
                     ov.app_hits.iter().find(|a| xd >= a.x0 && xd <= a.x1).map(|a| a.hwnd)
-                });
-                if let Some(app_hwnd) = close_target {
-                    win_enum::close_window(app_hwnd);
-                } else {
-                    studio::open_studio_window();
-                }
+                })
             });
+            if let Some(app_hwnd) = close_target {
+                win_enum::close_window(app_hwnd);
+            } else {
+                studio::open_studio_window();
+            }
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
             let step = if delta > 0 { 5 } else { -5 };
-            STATE.with(|cell| {
-                if let Some(sh) = cell.borrow_mut().as_mut() {
-                    match sh.cfg.geometry.scroll_action {
-                        BarScrollAction::Volume => {
-                            if let Some(a) = audio::adjust_volume(step) {
-                                sh.audio = a;
-                                repaint_all_overlays(sh);
+            let focus_hwnd = STATE.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                let Some(sh) = borrow.as_mut() else { return None };
+                match sh.cfg.geometry.scroll_action {
+                    BarScrollAction::Volume => {
+                        if let Some(a) = audio::adjust_volume(step) {
+                            sh.audio = a;
+                            sh.last_render_sig.clear();
+                            repaint_all_overlays(sh);
+                        }
+                        None
+                    }
+                    BarScrollAction::Brightness => {
+                        let hmon = sh.overlays.iter().find(|o| o.hwnd == hwnd).map(|o| o.monitor.handle);
+                        if let Some(hm) = hmon {
+                            if let Some(d) = sh.displays.iter_mut().find(|d| d.hmon == hm) {
+                                let next = (d.brightness_pct as i32 + step).clamp(5, 100) as u32;
+                                d.brightness_pct = next;
+                                let _ = brightness::set_monitor_brightness(hm, next);
                             }
                         }
-                        BarScrollAction::Brightness => {
-                            let hmon = sh
-                                .overlays
-                                .iter()
-                                .find(|o| o.hwnd == hwnd)
-                                .map(|o| o.monitor.handle);
-                            if let Some(hm) = hmon {
-                                if let Some(d) = sh.displays.iter_mut().find(|d| d.hmon == hm) {
-                                    let next = (d.brightness_pct as i32 + step).clamp(5, 100) as u32;
-                                    d.brightness_pct = next;
-                                    let _ = brightness::set_monitor_brightness(hm, next);
-                                    repaint_all_overlays(sh);
-                                }
+                        None
+                    }
+                    BarScrollAction::SwitchWindows => {
+                        let mon_idx = sh.overlays.iter().position(|o| o.hwnd == hwnd).unwrap_or(0);
+                        let mon = sh.overlays[mon_idx].monitor.clone();
+                        let wins = filter_windows_for_monitor(&sh.windows, &mon, mon_idx, &sh.cfg);
+                        if !wins.is_empty() {
+                            if delta > 0 {
+                                sh.win_cycle_idx = (sh.win_cycle_idx + 1) % wins.len();
+                            } else {
+                                sh.win_cycle_idx = (sh.win_cycle_idx + wins.len() - 1) % wins.len();
                             }
+                            Some(wins[sh.win_cycle_idx].hwnd)
+                        } else {
+                            None
                         }
-                        BarScrollAction::SwitchWindows => {
-                            let mon_idx = sh.overlays.iter().position(|o| o.hwnd == hwnd).unwrap_or(0);
-                            let mon = sh.overlays[mon_idx].monitor.clone();
-                            let wins = filter_windows_for_monitor(&sh.windows, &mon, mon_idx, &sh.cfg);
-                            if !wins.is_empty() {
-                                if delta > 0 {
-                                    sh.win_cycle_idx = (sh.win_cycle_idx + 1) % wins.len();
-                                } else {
-                                    sh.win_cycle_idx = (sh.win_cycle_idx + wins.len() - 1) % wins.len();
-                                }
-                                let target_hwnd = wins[sh.win_cycle_idx].hwnd;
-                                win_enum::focus_or_toggle(target_hwnd);
-                            }
-                        }
-                        BarScrollAction::CycleProfile => {
-                            sh.cfg.cycle_profile();
-                            let _ = config_io::save_config(&sh.cfg);
-                            rebuild_all_overlays(sh, true);
-                        }
+                    }
+                    BarScrollAction::CycleProfile => {
+                        sh.cfg.cycle_profile();
+                        let _ = config_io::save_config(&sh.cfg);
+                        rebuild_all_overlays(sh, true);
+                        None
                     }
                 }
             });
+            if let Some(target) = focus_hwnd {
+                win_enum::focus_or_toggle(target);
+            }
             LRESULT(0)
         }
         WM_TIMER => {
@@ -1497,100 +1838,197 @@ unsafe extern "system" fn wnd_proc(
                 });
                 return LRESULT(0);
             }
-            STATE.with(|cell| {
-                if let Some(sh) = cell.borrow_mut().as_mut() {
-                    handle_tick(sh);
-                }
-            });
+            // Drop STATE.borrow_mut() BEFORE calling popovers::refresh_open_popover!
+            let refresh = STATE.with(|cell| cell.borrow_mut().as_mut().and_then(handle_tick));
+            if let Some((data, pal)) = refresh {
+                popovers::refresh_open_popover(data, pal);
+            }
             LRESULT(0)
         }
         WM_HOTKEY => {
             let id = wparam.0 as i32;
-            STATE.with(|cell| {
-                if let Some(sh) = cell.borrow_mut().as_mut() {
-                    if sh.in_fullscreen_yield && sh.cfg.game_mode.suppress_hotkeys_in_game {
-                        return;
-                    }
-                    let og = sh.cfg.snap.outer_gap;
-                    let ig = sh.cfg.snap.inner_gap;
-                    let mon = &sh.overlays[0].monitor;
-                    let ax = (mon.physical_rect.left + mon.physical_rect.right) / 2;
-                    let ay = mon.physical_rect.bottom - 90;
-                    let data = snapshot_popover_data(sh);
-                    let gfx = sh.gfx.clone();
-                    let pal = sh.palette;
+            enum HkPost {
+                None,
+                OpenStudio,
+                OpenPalette,
+                HideBar(Vec<HWND>, bool),
+                FocusWindow(isize),
+                Snap(SnapZone, i32, i32),
+                TogglePopover(Rc<Gfx>, Palette, PopoverKind, i32, i32, i32, i32, f32, PopoverData),
+            }
 
-                    match id {
-                        HK_STUDIO => studio::open_studio_window(),
-                        HK_PALETTE => palette_ui::open_palette_window(),
-                        HK_CLIPBOARD => popovers::toggle_popover(&gfx, pal, PopoverKind::HomePanel, ax, ay, mon.physical_rect.left, mon.physical_rect.right, mon.rect.scale, true, data),
-                        HK_QUICK_SETTINGS => popovers::toggle_popover(&gfx, pal, PopoverKind::QuickSettings, ax, ay, mon.physical_rect.left, mon.physical_rect.right, mon.rect.scale, true, data),
-                        HK_PROFILE => {
-                            sh.cfg.cycle_profile();
-                            let _ = config_io::save_config(&sh.cfg);
-                            rebuild_all_overlays(sh, true);
-                        }
-                        HK_TOGGLE_BAR => {
-                            sh.manual_hidden = !sh.manual_hidden;
-                            for ov in &sh.overlays {
-                                let cmd = if sh.manual_hidden { SW_HIDE } else { SW_SHOWNOACTIVATE };
-                                let _ = ShowWindow(ov.hwnd, cmd);
-                            }
-                            if sh.manual_hidden {
-                                popovers::close_popover();
-                            }
-                        }
-                        HK_CLICK_THROUGH => {
-                            sh.cfg.geometry.click_through = !sh.cfg.geometry.click_through;
-                            let _ = config_io::save_config(&sh.cfg);
-                            repaint_all_overlays(sh);
-                        }
-                        HK_SNAP_LEFT if sh.cfg.snap.enabled => { snap::snap_foreground_window(SnapZone::LeftHalf, og, ig); }
-                        HK_SNAP_RIGHT if sh.cfg.snap.enabled => { snap::snap_foreground_window(SnapZone::RightHalf, og, ig); }
-                        HK_SNAP_UP if sh.cfg.snap.enabled => { snap::snap_foreground_window(SnapZone::TopHalf, og, ig); }
-                        HK_SNAP_DOWN if sh.cfg.snap.enabled => { snap::snap_foreground_window(SnapZone::BottomHalf, og, ig); }
-                        HK_SNAP_CENTER if sh.cfg.snap.enabled => { snap::snap_foreground_window(SnapZone::CenterFocus, og, ig); }
-                        _ => {}
+            // CRITICAL: drop STATE.borrow_mut() BEFORE opening Studio / Palette / Popovers / Snapping!
+            let post = STATE.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                let Some(sh) = borrow.as_mut() else { return HkPost::None };
+                if sh.in_fullscreen_yield && sh.cfg.game_mode.suppress_hotkeys_in_game {
+                    return HkPost::None;
+                }
+                let og = sh.cfg.snap.outer_gap;
+                let ig = sh.cfg.snap.inner_gap;
+
+                // Anchor to monitor currently under cursor!
+                let mut cur = POINT::default();
+                let _ = GetCursorPos(&mut cur);
+                let ov_idx = sh
+                    .overlays
+                    .iter()
+                    .position(|o| {
+                        cur.x >= o.monitor.physical_rect.left
+                            && cur.x < o.monitor.physical_rect.right
+                            && cur.y >= o.monitor.physical_rect.top
+                            && cur.y < o.monitor.physical_rect.bottom
+                    })
+                    .unwrap_or(0);
+                let ov = &sh.overlays[ov_idx];
+                let mon = ov.monitor.clone();
+                let scale = mon.rect.scale;
+                let bar_top = ov
+                    .slots
+                    .first()
+                    .map(|s| ((ov.overlay_origin_dip.1 + s.local_rect.y) * scale).round() as i32)
+                    .unwrap_or(mon.physical_rect.bottom - 58);
+                let ax = (mon.physical_rect.left + mon.physical_rect.right) / 2;
+
+                if (HK_WIN_APP_BASE..HK_WIN_APP_BASE + 9).contains(&id) {
+                    let app_idx = (id - HK_WIN_APP_BASE) as usize;
+                    return sh
+                        .windows
+                        .get(app_idx)
+                        .map(|w| HkPost::FocusWindow(w.hwnd))
+                        .unwrap_or(HkPost::None);
+                }
+
+                match id {
+                    HK_STUDIO => HkPost::OpenStudio,
+                    HK_PALETTE => HkPost::OpenPalette,
+                    HK_CLIPBOARD => HkPost::TogglePopover(sh.gfx.clone(), sh.palette, PopoverKind::Clipboard, ax, bar_top, mon.physical_rect.left, mon.physical_rect.right, scale, snapshot_popover_data(sh)),
+                    HK_QUICK_SETTINGS => {
+                        sh.displays = brightness::query_all_monitors_brightness();
+                        HkPost::TogglePopover(sh.gfx.clone(), sh.palette, PopoverKind::QuickSettings, ax, bar_top, mon.physical_rect.left, mon.physical_rect.right, scale, snapshot_popover_data(sh))
                     }
+                    HK_ACTION_CENTER => HkPost::TogglePopover(sh.gfx.clone(), sh.palette, PopoverKind::ActionCenter, 0, bar_top, mon.physical_rect.left, mon.physical_rect.right, scale, snapshot_popover_data(sh)),
+                    HK_TRAY_MANAGER => {
+                        sh.background_apps = tray_procs::snapshot_background_apps(10);
+                        HkPost::TogglePopover(sh.gfx.clone(), sh.palette, PopoverKind::TrayManager, ax, bar_top, mon.physical_rect.left, mon.physical_rect.right, scale, snapshot_popover_data(sh))
+                    }
+                    HK_CALENDAR => HkPost::TogglePopover(sh.gfx.clone(), sh.palette, PopoverKind::Calendar, ax, bar_top, mon.physical_rect.left, mon.physical_rect.right, scale, snapshot_popover_data(sh)),
+                    HK_PROFILE => {
+                        sh.cfg.cycle_profile();
+                        let _ = config_io::save_config(&sh.cfg);
+                        rebuild_all_overlays(sh, true);
+                        HkPost::None
+                    }
+                    HK_TOGGLE_BAR => {
+                        sh.manual_hidden = !sh.manual_hidden;
+                        let hwnds: Vec<HWND> = sh.overlays.iter().map(|o| o.hwnd).collect();
+                        HkPost::HideBar(hwnds, sh.manual_hidden)
+                    }
+                    HK_CLICK_THROUGH => {
+                        sh.cfg.geometry.click_through = !sh.cfg.geometry.click_through;
+                        let _ = config_io::save_config(&sh.cfg);
+                        sh.last_render_sig.clear();
+                        repaint_all_overlays(sh);
+                        HkPost::None
+                    }
+                    HK_SNAP_LEFT if sh.cfg.snap.enabled => HkPost::Snap(SnapZone::LeftHalf, og, ig),
+                    HK_SNAP_RIGHT if sh.cfg.snap.enabled => HkPost::Snap(SnapZone::RightHalf, og, ig),
+                    HK_SNAP_UP if sh.cfg.snap.enabled => HkPost::Snap(SnapZone::TopHalf, og, ig),
+                    HK_SNAP_DOWN if sh.cfg.snap.enabled => HkPost::Snap(SnapZone::BottomHalf, og, ig),
+                    HK_SNAP_CENTER if sh.cfg.snap.enabled => HkPost::Snap(SnapZone::CenterFocus, og, ig),
+                    _ => HkPost::None,
                 }
             });
+
+            match post {
+                HkPost::None => {}
+                HkPost::OpenStudio => studio::open_studio_window(),
+                HkPost::OpenPalette => palette_ui::open_palette_window(),
+                HkPost::HideBar(hwnds, hidden) => {
+                    for h in hwnds {
+                        let _ = ShowWindow(h, if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                    }
+                    if hidden {
+                        popovers::close_popover();
+                    }
+                }
+                HkPost::FocusWindow(h) => win_enum::focus_or_toggle(h),
+                HkPost::Snap(z, og, ig) => { snap::snap_foreground_window(z, og, ig); }
+                HkPost::TogglePopover(gfx, pal, pk, ax, ay, ml, mr, scale, data) => {
+                    popovers::toggle_popover(&gfx, pal, pk, ax, ay, ml, mr, scale, true, data);
+                }
+            }
             LRESULT(0)
         }
         m if m == win_key::WM_APP_WIN_KEY => {
-            STATE.with(|cell| {
-                if let Some(sh) = cell.borrow().as_ref() {
+            let open_info = STATE.with(|cell| {
+                cell.borrow().as_ref().map(|sh| {
                     let mut cur = POINT::default();
                     let _ = GetCursorPos(&mut cur);
-                    let mon = sh
+                    let ov = sh
                         .overlays
                         .iter()
-                        .map(|o| &o.monitor)
-                        .find(|m| {
-                            cur.x >= m.physical_rect.left
-                                && cur.x < m.physical_rect.right
-                                && cur.y >= m.physical_rect.top
-                                && cur.y < m.physical_rect.bottom
+                        .find(|o| {
+                            cur.x >= o.monitor.physical_rect.left
+                                && cur.x < o.monitor.physical_rect.right
+                                && cur.y >= o.monitor.physical_rect.top
+                                && cur.y < o.monitor.physical_rect.bottom
                         })
-                        .unwrap_or(&sh.overlays[0].monitor);
+                        .unwrap_or(&sh.overlays[0]);
+                    let mon = &ov.monitor;
+                    let scale = mon.rect.scale;
+                    let bar_top = ov
+                        .slots
+                        .first()
+                        .map(|s| ((ov.overlay_origin_dip.1 + s.local_rect.y) * scale).round() as i32)
+                        .unwrap_or(mon.physical_rect.bottom - 58);
                     let ax = (mon.physical_rect.left + mon.physical_rect.right) / 2;
-                    let ay = mon.physical_rect.bottom - 72;
-                    popovers::toggle_popover(
-                        &sh.gfx,
+                    (
+                        sh.gfx.clone(),
                         sh.palette,
-                        PopoverKind::StartSearch,
                         ax,
-                        ay,
+                        bar_top,
                         mon.physical_rect.left,
                         mon.physical_rect.right,
-                        mon.rect.scale,
-                        true,
+                        scale,
                         snapshot_popover_data(sh),
-                    );
-                }
+                    )
+                })
             });
+            if let Some((gfx, pal, ax, ay, ml, mr, scale, data)) = open_info {
+                popovers::toggle_popover(&gfx, pal, PopoverKind::StartSearch, ax, ay, ml, mr, scale, true, data);
+            }
             LRESULT(0)
         }
         WM_DESTROY => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn query_hwnd_exe_path(hwnd_val: isize) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(HWND(hwnd_val as *mut _), Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            h,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(h);
+        ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
     }
 }
