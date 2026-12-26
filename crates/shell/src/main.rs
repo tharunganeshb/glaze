@@ -202,6 +202,16 @@ fn main() {
         .and_then(|p| args.get(p + 1))
         .and_then(|s| s.parse::<u64>().ok());
 
+    // Prevent two interactive Glaze shells from racing taskbar guards when double-clicked twice
+    let _single_instance = if smoke_ms.is_none() {
+        match taskbar::acquire_single_instance() {
+            Some(g) => Some(g),
+            None => return,
+        }
+    } else {
+        None
+    };
+
     let replace_mode = if force_try {
         false
     } else if force_replace || test_replace {
@@ -246,7 +256,7 @@ fn main() {
 
 fn print_help() {
     println!(
-        "Glaze v2.0.0 — Native Frosted Crystal Shell for Windows 10 & 11 (GPL-3.0)\n\
+        "Glaze v2.1.0 — Native Frosted Crystal Shell & Rust Start Menu for Windows 10 & 11 (GPL-3.0)\n\
          \n\
          USAGE:\n\
            glaze                                  Replace Windows taskbar with Glaze (automatic watchdog guard)\n\

@@ -38,7 +38,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 static STUDIO_OPEN: AtomicBool = AtomicBool::new(false);
 
 const WIN_W: f32 = 804.0;
-const WIN_H: f32 = 620.0;
+const WIN_H: f32 = 636.0;
 const SIDEBAR_W: f32 = 198.0;
 
 const IC_GENERAL: char = '\u{E713}';
@@ -77,6 +77,7 @@ const TABS: &[(StudioTab, char, &str)] = &[
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SliderKind {
     Opacity,
+    BarOpacity,
     WhiteFrost,
     BarHeight,
     CornerRadius,
@@ -99,6 +100,9 @@ enum Action {
     SetProfile(usize),
     SetFocusMinutes(u32),
     ToggleReplaceTaskbar,
+    ToggleReplaceWinKey,
+    ToggleClickThrough,
+    ToggleBarVisible,
     ToggleAllMonitors,
     ToggleClock24,
     ToggleSeconds,
@@ -170,13 +174,12 @@ thread_local! {
 }
 
 pub fn close_studio() {
-    STUDIO.with(|c| {
-        if let Some(st) = c.borrow().as_ref() {
-            unsafe {
-                let _ = DestroyWindow(st.hwnd);
-            }
+    let hwnd = STUDIO.with(|c| c.borrow().as_ref().map(|st| st.hwnd));
+    if let Some(h) = hwnd {
+        unsafe {
+            let _ = DestroyWindow(h);
         }
-    });
+    }
 }
 
 pub fn open_studio_window() {
@@ -266,7 +269,7 @@ pub fn open_studio_on_tab(initial_tab: StudioTab, activate: bool) {
             hovered: None,
             dragging_slider: None,
             tracking_mouse: false,
-            status: format!("Glaze v2.0.0 (GPL-3.0) • Boot: {boot_ms} ms • Active: {up_s}s • Changes apply live"),
+            status: format!("Glaze v2.1.0 (GPL-3.0) • Boot: {boot_ms} ms • Active: {up_s}s • Win+Alt+H hide • Win+Alt+T click-through"),
         };
         rebuild_layout(&mut st);
         paint_studio(&st);
@@ -326,25 +329,33 @@ fn rebuild_layout(st: &mut StudioState) {
 
     match st.tab {
         StudioTab::General => {
-            card(&mut st.cards, y, 56.0, "Replace the Windows Taskbar", "Hides Windows taskbar on launch; Quit restores it cleanly", 76.0);
-            toggle(&mut st.hits, y, 56.0, st.cfg.replace_taskbar, Action::ToggleReplaceTaskbar);
-            y += 66.0;
+            card(&mut st.cards, y, 52.0, "Replace the Windows Taskbar", "Hides Windows taskbar on launch; Quit restores it cleanly", 76.0);
+            toggle(&mut st.hits, y, 52.0, st.cfg.replace_taskbar, Action::ToggleReplaceTaskbar);
+            y += 60.0;
 
-            card(&mut st.cards, y, 56.0, "Show on Every Monitor", "Native GPU glass islands across all connected screens", 76.0);
-            toggle(&mut st.hits, y, 56.0, st.cfg.geometry.all_monitors, Action::ToggleAllMonitors);
-            y += 66.0;
+            card(&mut st.cards, y, 52.0, "Replace Windows Key Start Menu", "Pressing Win opens Glaze's native Rust Start Menu", 76.0);
+            toggle(&mut st.hits, y, 52.0, st.cfg.replace_win_key, Action::ToggleReplaceWinKey);
+            y += 60.0;
 
-            card(&mut st.cards, y, 56.0, "24-Hour Clock & Seconds", "Customize the Date & Clock island format", 164.0);
-            st.hits.push(HitItem { x: re - 150.0, y: y + 14.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "24h".into(), active: st.cfg.clock_24h }, action: Some(Action::ToggleClock24) });
-            st.hits.push(HitItem { x: re - 78.0, y: y + 14.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "Seconds".into(), active: st.cfg.show_seconds }, action: Some(Action::ToggleSeconds) });
-            y += 66.0;
+            card(&mut st.cards, y, 52.0, "Hide / Reappear Glaze Bar (Win+Alt+H)", "Toggle floating bar visibility anytime with Win+Alt+H", 130.0);
+            st.hits.push(HitItem { x: re - 114.0, y: y + 12.0, w: 102.0, h: 28.0, kind: ControlKind::PillBtn { label: "Hide / Show".into(), active: false }, action: Some(Action::ToggleBarVisible) });
+            y += 60.0;
 
-            card(&mut st.cards, y, 56.0, "Step Aside for Fullscreen Games", "Pauses polling & hides overlays in DirectX/Vulkan fullscreen", 76.0);
-            toggle(&mut st.hits, y, 56.0, st.cfg.game_mode.auto_yield_fullscreen, Action::ToggleGameYield);
-            y += 66.0;
+            card(&mut st.cards, y, 52.0, "Show on Every Monitor", "Native GPU glass islands across all connected screens", 76.0);
+            toggle(&mut st.hits, y, 52.0, st.cfg.geometry.all_monitors, Action::ToggleAllMonitors);
+            y += 60.0;
 
-            card(&mut st.cards, y, 56.0, "Win10 Snap Tiling (Win+Alt+Arrows / C)", "DWM-border-compensated halves & center focus tiling", 76.0);
-            toggle(&mut st.hits, y, 56.0, st.cfg.snap.enabled, Action::ToggleSnap);
+            card(&mut st.cards, y, 52.0, "24-Hour Clock & Seconds", "Customize the Date & Clock island format", 164.0);
+            st.hits.push(HitItem { x: re - 150.0, y: y + 12.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "24h".into(), active: st.cfg.clock_24h }, action: Some(Action::ToggleClock24) });
+            st.hits.push(HitItem { x: re - 78.0, y: y + 12.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: "Seconds".into(), active: st.cfg.show_seconds }, action: Some(Action::ToggleSeconds) });
+            y += 60.0;
+
+            card(&mut st.cards, y, 52.0, "Step Aside for Fullscreen Games", "Yields only true fullscreen games (never maximized apps)", 76.0);
+            toggle(&mut st.hits, y, 52.0, st.cfg.game_mode.auto_yield_fullscreen, Action::ToggleGameYield);
+            y += 60.0;
+
+            card(&mut st.cards, y, 52.0, "Win10 Snap Tiling (Win+Alt+Arrows / C)", "DWM-border-compensated halves & center focus tiling", 76.0);
+            toggle(&mut st.hits, y, 52.0, st.cfg.snap.enabled, Action::ToggleSnap);
         }
         StudioTab::Appearance => {
             let live = !matches!(st.cfg.glass.backdrop, BackdropMode::Solid);
@@ -419,25 +430,25 @@ fn rebuild_layout(st: &mut StudioState) {
             slider(&mut st.hits, y, 50.0, SliderKind::HoverMagnify, (st.cfg.motion.hover_magnify - 1.0) / 0.35, format!("{:.2}x", st.cfg.motion.hover_magnify));
         }
         StudioTab::Bar => {
-            card(&mut st.cards, y, 54.0, "Screen Edge", "Place the floating glass bar on any monitor edge", 262.0);
+            card(&mut st.cards, y, 48.0, "Screen Edge", "Place the floating glass bar on any monitor edge", 262.0);
             let edges = [(BarEdge::Bottom, "Bottom"), (BarEdge::Top, "Top"), (BarEdge::Left, "Left"), (BarEdge::Right, "Right")];
             for (i, &(e, lbl)) in edges.iter().enumerate() {
-                st.hits.push(HitItem { x: re - 248.0 + i as f32 * 60.0, y: y + 13.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.geometry.edge == e }, action: Some(Action::SetEdge(e)) });
+                st.hits.push(HitItem { x: re - 248.0 + i as f32 * 60.0, y: y + 10.0, w: 56.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.geometry.edge == e }, action: Some(Action::SetEdge(e)) });
             }
-            y += 62.0;
+            y += 55.0;
 
-            card(&mut st.cards, y, 54.0, "Per-Monitor Window Icons", "Show all apps or isolate each monitor to its own apps", 268.0);
+            card(&mut st.cards, y, 48.0, "Per-Monitor Window Icons", "Show all apps or isolate each monitor to its own apps", 268.0);
             let filters = [
                 (MonitorAppFilter::AllMonitors, "All Screens"),
                 (MonitorAppFilter::ThisMonitorOnly, "Per Monitor"),
                 (MonitorAppFilter::PrimaryOnly, "Main Only"),
             ];
             for (i, &(mf, lbl)) in filters.iter().enumerate() {
-                st.hits.push(HitItem { x: re - 258.0 + i as f32 * 84.0, y: y + 13.0, w: 80.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.geometry.monitor_app_filter == mf }, action: Some(Action::SetMonitorFilter(mf)) });
+                st.hits.push(HitItem { x: re - 258.0 + i as f32 * 84.0, y: y + 10.0, w: 80.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.geometry.monitor_app_filter == mf }, action: Some(Action::SetMonitorFilter(mf)) });
             }
-            y += 62.0;
+            y += 55.0;
 
-            card(&mut st.cards, y, 54.0, "Scroll Over Taskbar Action", "Wheel over bar: volume, bright, apps", 300.0);
+            card(&mut st.cards, y, 48.0, "Scroll Over Taskbar Action", "Wheel over bar: volume, bright, apps", 300.0);
             let scrolls = [
                 (BarScrollAction::Volume, "Volume"),
                 (BarScrollAction::Brightness, "Bright"),
@@ -445,20 +456,28 @@ fn rebuild_layout(st: &mut StudioState) {
                 (BarScrollAction::CycleProfile, "Profile"),
             ];
             for (i, &(sa, lbl)) in scrolls.iter().enumerate() {
-                st.hits.push(HitItem { x: re - 288.0 + i as f32 * 70.0, y: y + 13.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.geometry.scroll_action == sa }, action: Some(Action::SetScrollAction(sa)) });
+                st.hits.push(HitItem { x: re - 288.0 + i as f32 * 70.0, y: y + 10.0, w: 66.0, h: 28.0, kind: ControlKind::PillBtn { label: lbl.into(), active: st.cfg.geometry.scroll_action == sa }, action: Some(Action::SetScrollAction(sa)) });
             }
-            y += 62.0;
+            y += 55.0;
 
-            card(&mut st.cards, y, 52.0, "Bar Height", "Compact 38px to roomy 64px", 214.0);
-            slider(&mut st.hits, y, 52.0, SliderKind::BarHeight, (st.cfg.geometry.height - 38.0) / 26.0, format!("{:.0} px", st.cfg.geometry.height));
-            y += 60.0;
+            card(&mut st.cards, y, 48.0, "Click-Through Mode (Win+Alt+T)", "Clicks pass through bar; hold Ctrl to interact", 76.0);
+            toggle(&mut st.hits, y, 48.0, st.cfg.geometry.click_through, Action::ToggleClickThrough);
+            y += 55.0;
 
-            card(&mut st.cards, y, 52.0, "Corner Radius", "Sharp architectural to full crystal pill", 214.0);
-            slider(&mut st.hits, y, 52.0, SliderKind::CornerRadius, (st.cfg.geometry.corner_radius - 4.0) / 24.0, format!("{:.0} px", st.cfg.geometry.corner_radius));
-            y += 60.0;
+            card(&mut st.cards, y, 48.0, "Bar Transparency", "GPU root opacity from 15% ghost to 100% solid", 214.0);
+            slider(&mut st.hits, y, 48.0, SliderKind::BarOpacity, (st.cfg.glass.bar_opacity - 0.15) / 0.85, format!("{:.0}%", st.cfg.glass.bar_opacity * 100.0));
+            y += 55.0;
 
-            card(&mut st.cards, y, 52.0, "Island Gap", "Spacing between floating glass islands", 214.0);
-            slider(&mut st.hits, y, 52.0, SliderKind::IslandGap, (st.cfg.geometry.island_gap - 4.0) / 18.0, format!("{:.0} px", st.cfg.geometry.island_gap));
+            card(&mut st.cards, y, 48.0, "Bar Height", "Compact 38px to roomy 64px", 214.0);
+            slider(&mut st.hits, y, 48.0, SliderKind::BarHeight, (st.cfg.geometry.height - 38.0) / 26.0, format!("{:.0} px", st.cfg.geometry.height));
+            y += 55.0;
+
+            card(&mut st.cards, y, 48.0, "Corner Radius", "Sharp architectural to full crystal pill", 214.0);
+            slider(&mut st.hits, y, 48.0, SliderKind::CornerRadius, (st.cfg.geometry.corner_radius - 4.0) / 24.0, format!("{:.0} px", st.cfg.geometry.corner_radius));
+            y += 55.0;
+
+            card(&mut st.cards, y, 48.0, "Island Gap", "Spacing between floating glass islands", 214.0);
+            slider(&mut st.hits, y, 48.0, SliderKind::IslandGap, (st.cfg.geometry.island_gap - 4.0) / 18.0, format!("{:.0} px", st.cfg.geometry.island_gap));
         }
         StudioTab::Islands => {
             card(&mut st.cards, y, 54.0, "System Telemetry Islands", "Disks free, RAM ring, CPU wave & live Network throughput", 276.0);
@@ -538,7 +557,7 @@ fn rebuild_layout(st: &mut StudioState) {
                 &mut st.cards,
                 y,
                 60.0,
-                "Glaze v2.0.0 • GNU GPL-3.0",
+                "Glaze v2.1.0 • GNU GPL-3.0",
                 &format!("Startup time: {boot_ms} ms • Active uptime: {}m {}s • Inspired by fursonek/smooth", up_s / 60, up_s % 60),
                 20.0,
             );
@@ -651,6 +670,7 @@ fn apply_slider(st: &mut StudioState, kind: SliderKind, frac: f32) {
     let f = frac.clamp(0.0, 1.0);
     match kind {
         SliderKind::Opacity => st.cfg.glass.tint_opacity = 0.30 + f * 0.65,
+        SliderKind::BarOpacity => st.cfg.glass.bar_opacity = 0.15 + f * 0.85,
         SliderKind::WhiteFrost => st.cfg.glass.white_glass_frost = f,
         SliderKind::BarHeight => st.cfg.geometry.height = (38.0 + f * 26.0).round(),
         SliderKind::CornerRadius => st.cfg.geometry.corner_radius = (4.0 + f * 24.0).round(),
@@ -660,17 +680,20 @@ fn apply_slider(st: &mut StudioState, kind: SliderKind, frac: f32) {
     restyle_and_save(st);
 }
 
-fn apply_action(st: &mut StudioState, act: Action) {
+enum StudioPost {
+    Stay,
+    Close,
+    Quit,
+}
+
+fn apply_action(st: &mut StudioState, act: Action) -> StudioPost {
     match act {
-        Action::Close => {
-            unsafe { let _ = DestroyWindow(st.hwnd); }
-            return;
-        }
+        Action::Close => return StudioPost::Close,
         Action::SelectTab(t) => {
             st.tab = t;
             rebuild_layout(st);
             paint_studio(st);
-            return;
+            return StudioPost::Stay;
         }
         Action::SetTheme(m) => {
             st.cfg.glass.mode = m;
@@ -714,6 +737,28 @@ fn apply_action(st: &mut StudioState, act: Action) {
                 st.status = "Windows taskbar restored side-by-side.".into();
             }
         }
+        Action::ToggleReplaceWinKey => {
+            st.cfg.replace_win_key = !st.cfg.replace_win_key;
+            st.status = if st.cfg.replace_win_key {
+                "Windows key now opens Glaze's native Rust Start Menu.".into()
+            } else {
+                "Windows key handed back to Windows Start Menu.".into()
+            };
+        }
+        Action::ToggleClickThrough => {
+            st.cfg.geometry.click_through = !st.cfg.geometry.click_through;
+            st.status = if st.cfg.geometry.click_through {
+                "Click-Through ON (hold Ctrl to click bar, or press Win+Alt+T to disable).".into()
+            } else {
+                "Click-Through OFF — bar receives clicks normally.".into()
+            };
+        }
+        Action::ToggleBarVisible => {
+            bar::toggle_bar_visibility();
+            st.status = "Toggled Glaze bar visibility (shortcut: Win+Alt+H).".into();
+            paint_studio(st);
+            return StudioPost::Stay;
+        }
         Action::ToggleAllMonitors => st.cfg.geometry.all_monitors = !st.cfg.geometry.all_monitors,
         Action::ToggleClock24 => st.cfg.clock_24h = !st.cfg.clock_24h,
         Action::ToggleSeconds => st.cfg.show_seconds = !st.cfg.show_seconds,
@@ -739,7 +784,7 @@ fn apply_action(st: &mut StudioState, act: Action) {
             let _ = std::process::Command::new("notepad.exe").arg(config_io::config_path()).spawn();
             st.status = "Opened config.toml in Notepad.".into();
             paint_studio(st);
-            return;
+            return StudioPost::Stay;
         }
         Action::ResetDefaults => {
             st.cfg = Config::default();
@@ -749,17 +794,16 @@ fn apply_action(st: &mut StudioState, act: Action) {
             taskbar::restore_taskbar(None);
             st.status = "Windows 10 taskbar restored on all monitors.".into();
             paint_studio(st);
-            return;
+            return StudioPost::Stay;
         }
         Action::QuitApp => {
-            // Guaranteed clean shutdown + taskbar restoration across every monitor!
-            bar::shutdown_all();
-            return;
+            return StudioPost::Quit;
         }
     }
 
     let _ = parse_hex_rgb("#ffffff"); // keep helper linked
     restyle_and_save(st);
+    StudioPost::Stay
 }
 
 fn toggle_island(cfg: &mut Config, id: IslandId) {
@@ -839,6 +883,7 @@ unsafe extern "system" fn studio_proc(
         WM_LBUTTONDOWN => {
             let px = (lparam.0 & 0xFFFF) as i16 as i32;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut post = StudioPost::Stay;
             STUDIO.with(|c| {
                 if let Some(st) = c.borrow_mut().as_mut() {
                     let (x, y) = st.surface.client_to_content(px, py);
@@ -860,10 +905,15 @@ unsafe extern "system" fn studio_proc(
                         SetCapture(hwnd);
                         apply_slider(st, sk, (x - sx) / sw);
                     } else if let Some(act) = action_hit {
-                        apply_action(st, act);
+                        post = apply_action(st, act);
                     }
                 }
             });
+            match post {
+                StudioPost::Stay => {}
+                StudioPost::Close => { let _ = DestroyWindow(hwnd); }
+                StudioPost::Quit => { bar::shutdown_all(); }
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {

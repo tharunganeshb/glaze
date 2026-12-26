@@ -144,6 +144,8 @@ pub struct BarGeometry {
     pub monitor_app_filter: MonitorAppFilter,
     /// Action when scrolling mouse wheel over the bar.
     pub scroll_action: BarScrollAction,
+    /// Click-through mode: clicks pass through the floating bar (toggle with Win+Alt+T; hold Ctrl to interact).
+    pub click_through: bool,
     pub auto_hide: AutoHideMode,
     /// Auto-hide reveal edge thickness in pixels.
     pub reveal_zone_px: f32,
@@ -162,6 +164,7 @@ impl Default for BarGeometry {
             all_monitors: true,
             monitor_app_filter: MonitorAppFilter::AllMonitors,
             scroll_action: BarScrollAction::Volume,
+            click_through: false,
             auto_hide: AutoHideMode::Never,
             reveal_zone_px: 4.0,
         }
@@ -190,6 +193,8 @@ pub struct GlassTheme {
     pub blur_radius: f32,
     /// Glass tint opacity (0.05..=0.98).
     pub tint_opacity: f32,
+    /// Overall floating bar transparency / opacity (0.15..=1.00).
+    pub bar_opacity: f32,
     /// Luminous white crystal frost sheen strength (0.0..=1.0).
     pub white_glass_frost: f32,
     /// Glass rim/border opacity (0.0..=1.0).
@@ -218,6 +223,7 @@ impl Default for GlassTheme {
             backdrop: BackdropMode::Auto,
             blur_radius: 28.0,
             tint_opacity: 0.52,
+            bar_opacity: 1.0,
             white_glass_frost: 0.65,
             rim_opacity: 0.26,
             rim_thickness: 1.0,
@@ -235,6 +241,7 @@ impl GlassTheme {
     pub fn clamp(&mut self) {
         self.blur_radius = self.blur_radius.clamp(0.0, 48.0);
         self.tint_opacity = self.tint_opacity.clamp(0.05, 0.98);
+        self.bar_opacity = self.bar_opacity.clamp(0.15, 1.0);
         self.white_glass_frost = self.white_glass_frost.clamp(0.0, 1.0);
         self.rim_opacity = self.rim_opacity.clamp(0.0, 1.0);
         self.rim_thickness = self.rim_thickness.clamp(0.0, 3.0);
@@ -505,6 +512,8 @@ impl Default for AiLimitsConfig {
 pub struct Config {
     pub user_name: String,
     pub replace_taskbar: bool,
+    /// Intercept lone Windows-key taps to open Glaze's native Rust Start Menu instead of Win10 Start.
+    pub replace_win_key: bool,
     pub file_manager_path: Option<String>,
     pub active_profile: String,
     pub geometry: BarGeometry,
@@ -535,6 +544,7 @@ impl Default for Config {
         Self {
             user_name: std::env::var("USERNAME").unwrap_or_else(|_| "User".to_string()),
             replace_taskbar: true,
+            replace_win_key: true,
             file_manager_path: None,
             active_profile: "Work".to_string(),
             geometry: BarGeometry::default(),
@@ -764,8 +774,13 @@ mod tests {
     fn v2_palettes_hover_scroll_monitor_and_replace_default() {
         let mut cfg = Config::default();
         assert!(cfg.replace_taskbar);
+        assert!(cfg.replace_win_key);
+        assert!(!cfg.geometry.click_through);
+        assert!((cfg.glass.bar_opacity - 1.0).abs() < 1e-4);
         cfg.glass.palette_preset = ColorPalettePreset::CrystalWhite;
         cfg.glass.white_glass_frost = 1.5;
+        cfg.glass.bar_opacity = 0.02;
+        cfg.geometry.click_through = true;
         cfg.motion.hover_style = HoverAnimationStyle::Bounce;
         cfg.geometry.scroll_action = BarScrollAction::Brightness;
         cfg.geometry.monitor_app_filter = MonitorAppFilter::ThisMonitorOnly;
@@ -773,6 +788,7 @@ mod tests {
         cfg.monitor_pinned.insert(1, vec!["brave.exe".into()]);
         cfg.clamp();
         assert_eq!(cfg.glass.white_glass_frost, 1.0);
+        assert!((cfg.glass.bar_opacity - 0.15).abs() < 1e-4);
 
         let toml = cfg.to_toml().unwrap();
         let back = Config::from_toml(&toml).unwrap();
@@ -780,6 +796,8 @@ mod tests {
         assert_eq!(back.motion.hover_style, HoverAnimationStyle::Bounce);
         assert_eq!(back.geometry.scroll_action, BarScrollAction::Brightness);
         assert_eq!(back.geometry.monitor_app_filter, MonitorAppFilter::ThisMonitorOnly);
+        assert!(back.geometry.click_through);
+        assert!((back.glass.bar_opacity - 0.15).abs() < 1e-4);
         assert!(back.islands.contains(&IslandId::Network));
         assert_eq!(back.monitor_pinned.get(&1).unwrap(), &vec!["brave.exe".to_string()]);
     }

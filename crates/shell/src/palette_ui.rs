@@ -48,13 +48,12 @@ thread_local! {
 }
 
 pub fn close_palette() {
-    PAL.with(|c| {
-        if let Some(st) = c.borrow().as_ref() {
-            unsafe {
-                let _ = DestroyWindow(st.hwnd);
-            }
+    let hwnd = PAL.with(|c| c.borrow().as_ref().map(|st| st.hwnd));
+    if let Some(h) = hwnd {
+        unsafe {
+            let _ = DestroyWindow(h);
         }
-    });
+    }
 }
 
 pub fn open_palette_window() {
@@ -236,7 +235,14 @@ fn paint_palette(st: &PalState) {
     });
 }
 
-fn run_query(st: &mut PalState) {
+enum PalPost {
+    Stay,
+    CloseOnly,
+    CloseAndStudio,
+    CloseAndSnap(win10ui_core::snap::SnapZone, i32, i32),
+}
+
+fn run_query(st: &mut PalState) -> PalPost {
     let mut cfg = config_io::load_or_create_config();
     let action = parse_command(&st.query, &cfg.custom_commands);
     match action {
@@ -246,21 +252,18 @@ fn run_query(st: &mut PalState) {
         }
         CommandAction::StartTimer { minutes, label } => {
             bar::trigger_timer_from_palette(minutes, label);
-            unsafe { let _ = DestroyWindow(st.hwnd); }
+            return PalPost::CloseOnly;
         }
         CommandAction::SnapWindow(zone) => {
-            let (og, ig) = (cfg.snap.outer_gap, cfg.snap.inner_gap);
-            unsafe { let _ = DestroyWindow(st.hwnd); }
-            snap::snap_foreground_window(zone, og, ig);
+            return PalPost::CloseAndSnap(zone, cfg.snap.outer_gap, cfg.snap.inner_gap);
         }
         CommandAction::SwitchProfile(name) => {
             cfg.active_profile = name;
             let _ = config_io::save_config(&cfg);
-            unsafe { let _ = DestroyWindow(st.hwnd); }
+            return PalPost::CloseOnly;
         }
         CommandAction::OpenStudio => {
-            unsafe { let _ = DestroyWindow(st.hwnd); }
-            studio::open_studio_window();
+            return PalPost::CloseAndStudio;
         }
         CommandAction::RestoreTaskbar => {
             taskbar::restore_taskbar(None);
@@ -268,18 +271,19 @@ fn run_query(st: &mut PalState) {
         }
         CommandAction::WebSearch { url, .. } => {
             let _ = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
-            unsafe { let _ = DestroyWindow(st.hwnd); }
+            return PalPost::CloseOnly;
         }
         CommandAction::CustomCommand { target, .. } => {
             let _ = std::process::Command::new("cmd").args(["/C", "start", "", &target]).spawn();
-            unsafe { let _ = DestroyWindow(st.hwnd); }
+            return PalPost::CloseOnly;
         }
         CommandAction::SearchApps(q) if !q.is_empty() => {
             let _ = std::process::Command::new("cmd").args(["/C", "start", "", &q]).spawn();
-            unsafe { let _ = DestroyWindow(st.hwnd); }
+            return PalPost::CloseOnly;
         }
         _ => {}
     }
+    PalPost::Stay
 }
 
 unsafe extern "system" fn pal_proc(
@@ -318,12 +322,27 @@ unsafe extern "system" fn pal_proc(
                 return LRESULT(0);
             }
             if vk == VK_RETURN.0 {
+                let mut post = PalPost::Stay;
                 PAL.with(|c| {
                     if let Some(st) = c.borrow_mut().as_mut() {
-                        run_query(st);
-                        paint_palette(st);
+                        post = run_query(st);
+                        if matches!(post, PalPost::Stay) {
+                            paint_palette(st);
+                        }
                     }
                 });
+                match post {
+                    PalPost::Stay => {}
+                    PalPost::CloseOnly => { let _ = DestroyWindow(hwnd); }
+                    PalPost::CloseAndStudio => {
+                        let _ = DestroyWindow(hwnd);
+                        studio::open_studio_window();
+                    }
+                    PalPost::CloseAndSnap(zone, og, ig) => {
+                        let _ = DestroyWindow(hwnd);
+                        snap::snap_foreground_window(zone, og, ig);
+                    }
+                }
                 return LRESULT(0);
             }
             if vk == VK_BACK.0 {
@@ -358,6 +377,7 @@ unsafe extern "system" fn pal_proc(
         WM_LBUTTONDOWN => {
             let px = (lparam.0 & 0xFFFF) as i16 as i32;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut post = PalPost::Stay;
             PAL.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
                     let (x, y) = st.surface.client_to_content(px, py);
@@ -375,11 +395,25 @@ unsafe extern "system" fn pal_proc(
                         }
                     }
                     if y >= 80.0 && y <= 154.0 {
-                        run_query(st);
-                        paint_palette(st);
+                        post = run_query(st);
+                        if matches!(post, PalPost::Stay) {
+                            paint_palette(st);
+                        }
                     }
                 }
             });
+            match post {
+                PalPost::Stay => {}
+                PalPost::CloseOnly => { let _ = DestroyWindow(hwnd); }
+                PalPost::CloseAndStudio => {
+                    let _ = DestroyWindow(hwnd);
+                    studio::open_studio_window();
+                }
+                PalPost::CloseAndSnap(zone, og, ig) => {
+                    let _ = DestroyWindow(hwnd);
+                    snap::snap_foreground_window(zone, og, ig);
+                }
+            }
             LRESULT(0)
         }
         WM_DESTROY => {

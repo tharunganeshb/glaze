@@ -1,14 +1,20 @@
+v2.1.0 (2026-12-26)
+- Native Rust Start Menu & Windows Key Replacement:
+  - Added crates/platform/src/win_key.rs: safe WH_KEYBOARD_LL lone Win-key interceptor (replaces Win10 Start Menu while keeping all Win+E/D/L/R/V/Shift+S/Arrows combos intact; toggleable in Studio -> General).
+  - Upgraded Start Menu in crates/shell/src/popovers.rs: live type-to-filter search across 64 installed apps with lazy native HICON extraction, Enter-to-launch, Esc-to-clear/close, and Power controls (Lock, Sleep, Restart, Shut Down with 2-click safety confirm).
+- New Bar Control & Visibility Features:
+  - Added Win+Alt+H global shortcut and Studio -> General Hide/Show toggle to hide and reappear the floating Glaze bar on demand.
+  - Added GPU DirectComposition Bar Transparency slider (15% ghost to 100% solid via root visual SetOpacity) in crates/core/src/config.rs, crates/shell/src/bar.rs, and crates/shell/src/studio.rs.
+  - Added Click-Through Mode (Win+Alt+T & Studio -> Bar & Monitors toggle): clicks pass cleanly through the translucent bar to windows beneath; hold Ctrl anytime to interact without disabling.
+- Critical Bug Fixes:
+  - Fixed re-entrant RefCell BorrowMutError crashes (0xC0000409) when closing popovers, Studio, Command Palette, or clicking Quit Glaze by releasing thread-local RefCell borrows before synchronous DestroyWindow calls across crates/shell/src/{popovers,studio,palette_ui,bar}.rs.
+  - Fixed clicking the same bar island (e.g. Sound/Quick Settings) a second time re-opening the popover instead of closing it via a 320ms LAST_CLOSED debounce in crates/shell/src/popovers.rs.
+  - Fixed Glaze bar suddenly disappearing when focusing maximized apps (Brave, T3 Code, VS Code) by rewriting crates/platform/src/fullscreen.rs to exclude IsZoomed/WS_CAPTION/WS_THICKFRAME/shell windows and yield per-monitor only for true fullscreen games.
+  - Added Win32 single-instance mutex and explicit FindWindowW("Shell_TrayWnd") + EnumWindows restoration in crates/platform/src/taskbar.rs so primary & secondary taskbars always come back cleanly.
+- Updated Cargo.toml, README.md, version.json, version.txt, dist/glaze.exe, all 4 .bat launchers, and published Glaze v2.1.0 on github.com/tharunganeshb/glaze.
+
 v2.0.0 (2026-12-26)
-- Glaze v2.0.0 Frosted Crystal Windows 10 Edition (GNU GPL-3.0-only).
-- Added crates/shell/src/theme_palettes.rs: Luminous White Glassmorphism (CrystalWhite), Obsidian Dark Glass, 6 curated color palettes + AutoWallpaper, and Frosted Crystal Prism sheen + white crystal rim + top accent hair-line across all islands and modals.
-- Flipped default launch behavior in crates/shell/src/main.rs so double-clicking glaze.exe directly replaces the Windows 10 taskbar with automatic --guard watchdog protection, while Settings -> Safety & About -> Quit Glaze calls bar::shutdown_all() to restore both primary and secondary Windows taskbars cleanly (--try still launches side-by-side).
-- Added crates/platform/src/apps.rs + updated crates/platform/src/icons.rs and crates/shell/src/popovers.rs: expanded 736x562 Start & Apps modal displaying 24 real installed apps with exact native Win32 HICON icons and full un-truncated wrapped names.
-- Added crates/platform/src/brightness.rs: per-monitor DDC/CI hardware brightness control (Display 1 & Display 2 via dxva2.dll) with zero-overlap two-row crystal sliders in Quick Settings and scroll-over-bar brightness support.
-- Added per-monitor window filtering (All Screens / Per Monitor / Main Only) and per-monitor pinned apps (monitor_pinned) in crates/core/src/config.rs, crates/platform/src/windows.rs, and crates/shell/src/bar.rs.
-- Added 5 hover animation styles (Wave, Bounce, Glow, Lift, Minimal), 5 spring physics presets (Snappy, Silky, Bouncy, Calm, Instant), and 4 scroll-over-bar actions (Volume, Brightness, SwitchWindows, CycleProfile).
-- Added live Startup Time (ms) & Active Uptime telemetry in Home Panel and Glaze Studio -> Safety & About.
-- Added crates/platform/src/network.rs (live GetIfTable2 Network throughput island), crates/platform/src/eyedropper.rs (instant #RRGGBB pixel Color Picker), and 10 Command Palette web search engines (g, yt, gh, wiki, ddg, bing, npm, crates, maps, ai).
-- Audited all 11 screenshots across 2 visual polish loops; updated README.md, dist/glaze.exe, and all 4 .bat launchers; published v2.0.0 on github.com/tharunganeshb/glaze.
+- Frosted Crystal Windows 10 Edition (GPL-3.0): Luminous White Glassmorphism + Dark Glass + 6 curated palettes; 24-app Start modal; per-monitor DDC/CI brightness; per-monitor window filtering; 5 hover styles; 4 scroll actions; Startup ms & Active Uptime; live Network island; Eyedropper color picker; 10 web search engines.
 
 v1.0.0 (2026-12-26)
 - Re-licensed Glaze to GNU GPL-3.0-only and published Glaze 1.0.0 to github.com/tharunganeshb/glaze with Smooth-style release notes.

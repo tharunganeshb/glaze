@@ -20,6 +20,7 @@ pub mod snap;
 pub mod stats;
 pub mod taskbar;
 pub mod wallpaper;
+pub mod win_key;
 pub mod windows;
 
 pub use probe::{run_probe, ProbeReport};

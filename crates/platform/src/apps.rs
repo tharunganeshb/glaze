@@ -158,9 +158,12 @@ pub fn scan_installed_apps(max_apps: usize) -> Vec<InstalledApp> {
     dedup
         .into_iter()
         .take(max_apps)
-        .map(|(name, path)| {
+        .enumerate()
+        .map(|(idx, (name, path))| {
             let p_str = path.to_string_lossy().to_string();
-            let icon = extract_file_icon(&p_str);
+            // Eagerly extract native Win32 HICONs for the first 24 visible tiles (fast startup);
+            // remaining apps load icons lazily when matched in Start Menu live search.
+            let icon = if idx < 24 { extract_file_icon(&p_str) } else { None };
             InstalledApp {
                 name,
                 path: p_str,

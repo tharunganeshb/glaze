@@ -1,12 +1,17 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "project": "Glaze (Windows 10 Better UI)",
   "license": "GPL-3.0-only",
   "history": [
     {
+      "version": "2.1.0",
+      "date": "2026-12-26",
+      "summary": "Glaze v2.1.0 Native Rust Start Menu, Bar Transparency, Click-Through & Stability Overhaul (GPL-3.0): WH_KEYBOARD_LL lone Win-key replacement opening Glaze's frosted-crystal Rust Start Menu (64 searchable installed apps with lazy native HICON extraction + Lock/Sleep/Restart/Shut Down with 2-click safety confirm); Win+Alt+H shortcut to hide/reappear Glaze bar anytime; Win+Alt+T Click-Through Mode (hold Ctrl to interact); GPU DirectComposition Bar Transparency slider (15%-100% root opacity); fixed re-entrant RefCell panic crashes on Studio/Popover/Palette close and Quit Glaze; fixed same-island second-click popover toggle (320ms LAST_CLOSED debounce); fixed fullscreen game yield false-positive on maximized windows (Brave/T3 Code) with per-monitor isolation; added single-instance mutex and explicit Shell_TrayWnd + Shell_SecondaryTrayWnd restoration."
+    },
+    {
       "version": "2.0.0",
       "date": "2026-12-26",
-      "summary": "Glaze v2.0.0 Frosted Crystal Windows 10 Edition (GPL-3.0): Luminous White Glassmorphism + Dark Glass + 6 curated palettes (CrystalWhite, ObsidianGlass, AuroraSlate, RoseQuartz, EmeraldMist, AmberDusk + AutoWallpaper); Frosted Crystal Prism chrome across every island & modal; direct taskbar replacement by default with watchdog guard & verified Settings->Quit restoration across all monitors; expanded 736x562 Start & Apps modal with 24 real installed apps, exact Win32 HICON icons, and full wrapped names; per-monitor DDC/CI hardware brightness control (Display 1 & Display 2 via dxva2.dll); per-monitor window filtering & pinned items; 5 hover animation styles (Wave/Bounce/Glow/Lift/Minimal) + 5 spring physics presets; 4 scroll-over-bar actions (Volume/Brightness/Windows/Profile); Startup Time (ms) & Active Uptime telemetry; live Network throughput island (GetIfTable2); 10 Command Palette web search engines; instant pixel Eyedropper color picker."
+      "summary": "Glaze v2.0.0 Frosted Crystal Windows 10 Edition (GPL-3.0): Luminous White Glassmorphism + Dark Glass + 6 curated palettes; 24-app Start modal with exact Win32 HICONs; per-monitor DDC/CI hardware brightness; per-monitor window filtering; 5 hover animation styles; 4 scroll-over-bar actions; Startup Time & Active Uptime telemetry; live Network island; Eyedropper color picker; 10 web search shortcuts."
     },
     {
       "version": "1.0.0",

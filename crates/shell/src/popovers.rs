@@ -16,6 +16,7 @@ use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::rect;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use win10ui_core::config::{BackdropMode, ColorPalettePreset, Config, ThemeMode};
 use win10ui_core::snap::SnapZone;
 use win10ui_core::transform::{smart_paste, SmartPasteMode};
@@ -38,14 +39,15 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE,
+    VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, ShowWindow,
     CS_HREDRAW, CS_VREDRAW, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_SHOW, SW_SHOWNOACTIVATE, WM_ACTIVATE, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCHITTEST, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SW_SHOW, SW_SHOWNOACTIVATE, WM_ACTIVATE, WM_CHAR, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WNDCLASSW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -74,6 +76,8 @@ const IC_CLOSE: char = '\u{E8BB}';
 const IC_TASKMGR: char = '\u{E9D9}';
 const IC_CLIP: char = '\u{E77F}';
 const IC_PICKER: char = '\u{EF3C}';
+const IC_LOCK: char = '\u{E72E}';
+const IC_RESTART: char = '\u{E777}';
 const IC_APP_FALLBACK: char = '\u{E737}';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +109,14 @@ pub struct PopoverData {
     pub uptime_secs: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PowerOp {
+    Lock,
+    Sleep,
+    Restart,
+    Shutdown,
+}
+
 #[derive(Clone)]
 enum PopAction {
     Close,
@@ -126,6 +138,7 @@ enum PopAction {
     PickColor,
     OpenUri(String),
     LaunchApp(String),
+    Power(PowerOp),
     TriggerScreenshot,
     RestoreTaskbar,
 }
@@ -168,6 +181,8 @@ struct PopState {
     kind: PopoverKind,
     auto_close: bool,
     home_tab: usize,
+    search_query: String,
+    confirm_power: Option<PowerOp>,
     data: PopoverData,
     hits: Vec<HitBtn>,
     sliders: Vec<SliderBar>,
@@ -179,6 +194,7 @@ struct PopState {
 
 thread_local! {
     static POP: RefCell<Option<PopState>> = const { RefCell::new(None) };
+    static LAST_CLOSED: RefCell<Option<(PopoverKind, Instant)>> = const { RefCell::new(None) };
 }
 
 fn popover_dims(kind: PopoverKind, display_count: usize) -> (f32, f32) {
@@ -211,13 +227,12 @@ pub fn refresh_open_popover(data: PopoverData, palette: Palette) {
 }
 
 pub fn close_popover() {
-    POP.with(|c| {
-        if let Some(st) = c.borrow().as_ref() {
-            unsafe {
-                let _ = DestroyWindow(st.hwnd);
-            }
+    let hwnd = POP.with(|c| c.borrow().as_ref().map(|st| st.hwnd));
+    if let Some(h) = hwnd {
+        unsafe {
+            let _ = DestroyWindow(h);
         }
-    });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -234,8 +249,13 @@ pub fn toggle_popover(
     data: PopoverData,
 ) {
     let already_same = POP.with(|c| c.borrow().as_ref().is_some_and(|s| s.kind == kind));
+    let recently_closed_same = LAST_CLOSED.with(|lc| {
+        lc.borrow()
+            .is_some_and(|(k, t)| k == kind && t.elapsed() < Duration::from_millis(320))
+    });
     close_popover();
-    if already_same {
+    if already_same || recently_closed_same {
+        LAST_CLOSED.with(|lc| *lc.borrow_mut() = None);
         return;
     }
 
@@ -304,6 +324,8 @@ pub fn toggle_popover(
             kind,
             auto_close,
             home_tab: 0,
+            search_query: String::new(),
+            confirm_power: None,
             data,
             hits: Vec::new(),
             sliders: Vec::new(),
@@ -369,7 +391,12 @@ fn rebuild_hits(st: &mut PopState) {
             }
         }
         PopoverKind::StartSearch => {
-            // Top Spotlight search bar pill
+            // Top live search bar pill
+            let search_lbl = if st.search_query.is_empty() {
+                "Type to filter apps instantly — or click for math, units & web search...".into()
+            } else {
+                format!("{}|", st.search_query)
+            };
             push_btn(
                 &mut st.hits,
                 20.0,
@@ -377,19 +404,37 @@ fn rebuild_hits(st: &mut PopState) {
                 w - 40.0,
                 40.0,
                 Some(IC_SEARCH),
-                "Search apps, files, math, units, snap or web (g / yt / gh / wiki / ai)...".into(),
+                search_lbl,
                 String::new(),
-                false,
+                !st.search_query.is_empty(),
                 13.0,
                 PopAction::OpenPalette,
             );
 
-            // Expanded 6x4 = 24 real installed apps grid with exact Win32 icons & full wrapped names!
+            // Live-filtered 6x4 = 24 real installed apps grid with exact Win32 icons & full wrapped names!
+            let q = st.search_query.trim().to_ascii_lowercase();
+            let mut matched_indices = Vec::new();
+            for (idx, a) in st.data.installed_apps.iter().enumerate() {
+                if q.is_empty() || a.name.to_ascii_lowercase().contains(&q) {
+                    matched_indices.push(idx);
+                    if matched_indices.len() >= 24 {
+                        break;
+                    }
+                }
+            }
+            for &idx in &matched_indices {
+                if st.data.installed_apps[idx].icon.is_none() {
+                    let path = st.data.installed_apps[idx].path.clone();
+                    st.data.installed_apps[idx].icon = win10ui_platform::icons::extract_file_icon(&path);
+                }
+            }
+
             let cols = 6usize;
             let gap = 8.0;
             let cell_w = (w - 40.0 - gap * (cols as f32 - 1.0)) / cols as f32;
             let cell_h = 91.0;
-            for (i, app) in st.data.installed_apps.iter().take(24).enumerate() {
+            for (i, &app_idx) in matched_indices.iter().enumerate() {
+                let app = &st.data.installed_apps[app_idx];
                 let col = i % cols;
                 let row = i / cols;
                 st.hits.push(HitBtn {
@@ -401,16 +446,20 @@ fn rebuild_hits(st: &mut PopState) {
                     bitmap: app.icon.clone(),
                     label: app.name.clone(),
                     sub: String::new(),
-                    active: false,
+                    active: !q.is_empty() && i == 0,
                     radius: 12.0,
                     action: PopAction::LaunchApp(app.path.clone()),
                 });
             }
 
-            // Bottom workflow footer bar
-            push_btn(&mut st.hits, w - 320.0, h - 46.0, 88.0, 30.0, Some(IC_SNAP_L), "Snap L".into(), String::new(), false, 9.0, PopAction::Snap(SnapZone::LeftHalf));
-            push_btn(&mut st.hits, w - 226.0, h - 46.0, 88.0, 30.0, Some(IC_SNAP_R), "Snap R".into(), String::new(), false, 9.0, PopAction::Snap(SnapZone::RightHalf));
-            push_btn(&mut st.hits, w - 132.0, h - 46.0, 74.0, 30.0, Some(IC_GEAR), "Studio".into(), String::new(), true, 9.0, PopAction::OpenStudio);
+            // Native Rust Start Menu Power & Workflow footer bar
+            let restart_lbl = if st.confirm_power == Some(PowerOp::Restart) { "Confirm?" } else { "Restart" };
+            let shut_lbl = if st.confirm_power == Some(PowerOp::Shutdown) { "Confirm?" } else { "Shut Down" };
+            push_btn(&mut st.hits, w - 498.0, h - 46.0, 74.0, 30.0, Some(IC_LOCK), "Lock".into(), String::new(), false, 9.0, PopAction::Power(PowerOp::Lock));
+            push_btn(&mut st.hits, w - 418.0, h - 46.0, 76.0, 30.0, Some(IC_MOON), "Sleep".into(), String::new(), false, 9.0, PopAction::Power(PowerOp::Sleep));
+            push_btn(&mut st.hits, w - 336.0, h - 46.0, 86.0, 30.0, Some(IC_RESTART), restart_lbl.into(), String::new(), st.confirm_power == Some(PowerOp::Restart), 9.0, PopAction::Power(PowerOp::Restart));
+            push_btn(&mut st.hits, w - 244.0, h - 46.0, 102.0, 30.0, Some(IC_POWER), shut_lbl.into(), String::new(), st.confirm_power == Some(PowerOp::Shutdown), 9.0, PopAction::Power(PowerOp::Shutdown));
+            push_btn(&mut st.hits, w - 136.0, h - 46.0, 78.0, 30.0, Some(IC_GEAR), "Studio".into(), String::new(), true, 9.0, PopAction::OpenStudio);
             push_btn(&mut st.hits, w - 52.0, h - 46.0, 32.0, 30.0, Some(IC_CLOSE), String::new(), String::new(), false, 9.0, PopAction::Close);
         }
         PopoverKind::QuickSettings => {
@@ -764,13 +813,25 @@ fn paint_home(p: &mut Painter, st: &PopState, pal: Palette, w: f32, h: f32) {
 }
 
 fn paint_start(p: &mut Painter, st: &PopState, pal: Palette, w: f32, h: f32) {
+    let q = st.search_query.trim().to_ascii_lowercase();
+    let match_count = st
+        .data
+        .installed_apps
+        .iter()
+        .filter(|a| q.is_empty() || a.name.to_ascii_lowercase().contains(&q))
+        .count();
+    let heading = if q.is_empty() {
+        format!("Glaze Start • {} Installed Apps", st.data.installed_apps.len())
+    } else {
+        format!("Matching Apps ({match_count}) — Enter to launch")
+    };
     p.text(
-        &format!("Installed & Pinned Apps ({})", st.data.installed_apps.len().min(24)),
-        rect(20.0, 66.0, 320.0, 20.0),
+        &heading,
+        rect(20.0, 66.0, 360.0, 20.0),
         TextStyle { size: 11.5, weight: 700, align: Align::Left, color: pal.dim, wrap: false },
     );
     p.text(
-        "All names & native icons shown",
+        "Win key opens Glaze Start",
         rect(w - 240.0, 66.0, 220.0, 20.0),
         TextStyle { size: 11.0, weight: 500, align: Align::Right, color: pal.faint, wrap: false },
     );
@@ -779,10 +840,10 @@ fn paint_start(p: &mut Painter, st: &PopState, pal: Palette, w: f32, h: f32) {
     p.circle(34.0, h - 31.0, 13.0, pal.accent.alpha(0.26));
     p.icon(IC_USER, rect(21.0, h - 44.0, 26.0, 26.0), 13.0, pal.accent);
     let user_lbl = match st.data.cfg.user_name.as_str() {
-        "" | "HP" | "User" | "Admin" | "Administrator" => "Glaze Workspace",
+        "" | "HP" | "User" | "Admin" | "Administrator" => "Glaze Start",
         name => name,
     };
-    p.text(user_lbl, rect(54.0, h - 44.0, 200.0, 26.0), TextStyle { size: 12.5, weight: 600, align: Align::Left, color: pal.text, wrap: false });
+    p.text(user_lbl, rect(54.0, h - 44.0, 160.0, 26.0), TextStyle { size: 12.5, weight: 600, align: Align::Left, color: pal.text, wrap: false });
 }
 
 fn apply_slider_drag(st: &mut PopState, sl: DragSlider, x: f32) {
@@ -801,23 +862,25 @@ fn apply_slider_drag(st: &mut PopState, sl: DragSlider, x: f32) {
     }
 }
 
-fn execute_action(st: &mut PopState, act: PopAction) {
+enum PopPost {
+    Stay,
+    CloseOnly,
+    CloseAndStudio,
+    CloseAndPalette,
+    CloseAndSnap(SnapZone, i32, i32),
+}
+
+fn execute_action(st: &mut PopState, act: PopAction) -> PopPost {
     match act {
-        PopAction::Close => unsafe { let _ = DestroyWindow(st.hwnd); },
-        PopAction::OpenStudio => {
-            unsafe { let _ = DestroyWindow(st.hwnd); }
-            studio::open_studio_window();
-        }
-        PopAction::OpenPalette => {
-            unsafe { let _ = DestroyWindow(st.hwnd); }
-            palette_ui::open_palette_window();
-        }
+        PopAction::Close => return PopPost::CloseOnly,
+        PopAction::OpenStudio => return PopPost::CloseAndStudio,
+        PopAction::OpenPalette => return PopPost::CloseAndPalette,
         PopAction::MediaPrev => audio::media_prev(),
         PopAction::MediaPlayPause => audio::media_play_pause(),
         PopAction::MediaNext => audio::media_next(),
         PopAction::StartTimer(mins, lbl) => {
             bar::trigger_timer_from_palette(mins, lbl);
-            unsafe { let _ = DestroyWindow(st.hwnd); }
+            return PopPost::CloseOnly;
         }
         PopAction::SetHomeTab(t) => {
             st.home_tab = t;
@@ -867,9 +930,7 @@ fn execute_action(st: &mut PopState, act: PopAction) {
             rebuild_hits(st);
         }
         PopAction::Snap(zone) => {
-            let (og, ig) = (st.data.cfg.snap.outer_gap, st.data.cfg.snap.inner_gap);
-            unsafe { let _ = DestroyWindow(st.hwnd); }
-            snap::snap_foreground_window(zone, og, ig);
+            return PopPost::CloseAndSnap(zone, st.data.cfg.snap.outer_gap, st.data.cfg.snap.inner_gap);
         }
         PopAction::SmartClip(mode) => {
             if let Some(txt) = clipboard::get_clipboard_text() {
@@ -886,21 +947,52 @@ fn execute_action(st: &mut PopState, act: PopAction) {
         }
         PopAction::OpenUri(uri) => {
             let _ = std::process::Command::new("cmd").args(["/C", "start", "", &uri]).spawn();
-            unsafe { let _ = DestroyWindow(st.hwnd); }
+            return PopPost::CloseOnly;
         }
         PopAction::LaunchApp(app) => {
             let _ = std::process::Command::new("cmd").args(["/C", "start", "", &app]).spawn();
-            unsafe { let _ = DestroyWindow(st.hwnd); }
+            return PopPost::CloseOnly;
         }
+        PopAction::Power(op) => match op {
+            PowerOp::Lock => {
+                let _ = std::process::Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"]).spawn();
+                return PopPost::CloseOnly;
+            }
+            PowerOp::Sleep => {
+                let _ = std::process::Command::new("rundll32.exe").args(["powrprof.dll,SetSuspendState", "0,1,0"]).spawn();
+                return PopPost::CloseOnly;
+            }
+            PowerOp::Restart => {
+                if st.confirm_power == Some(PowerOp::Restart) {
+                    let _ = std::process::Command::new("shutdown.exe").args(["/r", "/t", "0"]).spawn();
+                    return PopPost::CloseOnly;
+                } else {
+                    st.confirm_power = Some(PowerOp::Restart);
+                    st.toast = Some("Click Restart again to confirm reboot".into());
+                    rebuild_hits(st);
+                }
+            }
+            PowerOp::Shutdown => {
+                if st.confirm_power == Some(PowerOp::Shutdown) {
+                    let _ = std::process::Command::new("shutdown.exe").args(["/s", "/t", "0"]).spawn();
+                    return PopPost::CloseOnly;
+                } else {
+                    st.confirm_power = Some(PowerOp::Shutdown);
+                    st.toast = Some("Click Shut Down again to confirm power off".into());
+                    rebuild_hits(st);
+                }
+            }
+        },
         PopAction::TriggerScreenshot => {
             let _ = std::process::Command::new("cmd").args(["/C", "start", "", "ms-screenclip:"]).spawn();
-            unsafe { let _ = DestroyWindow(st.hwnd); }
+            return PopPost::CloseOnly;
         }
         PopAction::RestoreTaskbar => {
             taskbar::restore_taskbar(None);
             st.toast = Some("Windows 10 taskbar restored".into());
         }
     }
+    PopPost::Stay
 }
 
 unsafe extern "system" fn pop_proc(
@@ -925,9 +1017,86 @@ unsafe extern "system" fn pop_proc(
         }
         WM_ACTIVATE => {
             if (wparam.0 & 0xFFFF) == 0 {
-                let should_close = POP.with(|c| c.borrow().as_ref().is_some_and(|s| s.auto_close));
-                if should_close {
+                let close_kind = POP.with(|c| {
+                    c.borrow()
+                        .as_ref()
+                        .filter(|s| s.auto_close)
+                        .map(|s| s.kind)
+                });
+                if let Some(k) = close_kind {
+                    LAST_CLOSED.with(|lc| *lc.borrow_mut() = Some((k, Instant::now())));
                     let _ = DestroyWindow(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            if vk == VK_ESCAPE.0 {
+                let mut cleared = false;
+                POP.with(|c| {
+                    if let Some(st) = c.borrow_mut().as_mut() {
+                        if st.kind == PopoverKind::StartSearch && !st.search_query.is_empty() {
+                            st.search_query.clear();
+                            rebuild_hits(st);
+                            paint_popover(st);
+                            cleared = true;
+                        }
+                    }
+                });
+                if !cleared {
+                    let _ = DestroyWindow(hwnd);
+                }
+            } else if vk == VK_BACK.0 {
+                POP.with(|c| {
+                    if let Some(st) = c.borrow_mut().as_mut() {
+                        if st.kind == PopoverKind::StartSearch && !st.search_query.is_empty() {
+                            st.search_query.pop();
+                            rebuild_hits(st);
+                            paint_popover(st);
+                        }
+                    }
+                });
+            } else if vk == VK_RETURN.0 {
+                let mut launch: Option<String> = None;
+                let mut fallback_query: Option<String> = None;
+                POP.with(|c| {
+                    if let Some(st) = c.borrow().as_ref() {
+                        if st.kind == PopoverKind::StartSearch {
+                            let q = st.search_query.trim().to_ascii_lowercase();
+                            if !q.is_empty() {
+                                if let Some(app) = st.data.installed_apps.iter().find(|a| a.name.to_ascii_lowercase().contains(&q)) {
+                                    launch = Some(app.path.clone());
+                                } else {
+                                    fallback_query = Some(st.search_query.clone());
+                                }
+                            }
+                        }
+                    }
+                });
+                if let Some(path) = launch {
+                    let _ = std::process::Command::new("cmd").args(["/C", "start", "", &path]).spawn();
+                    let _ = DestroyWindow(hwnd);
+                } else if let Some(q) = fallback_query {
+                    let _ = DestroyWindow(hwnd);
+                    palette_ui::open_palette_with_options(true, q);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                if !ch.is_control() {
+                    POP.with(|c| {
+                        if let Some(st) = c.borrow_mut().as_mut() {
+                            if st.kind == PopoverKind::StartSearch && st.search_query.len() < 48 {
+                                st.search_query.push(ch);
+                                st.confirm_power = None;
+                                rebuild_hits(st);
+                                paint_popover(st);
+                            }
+                        }
+                    });
                 }
             }
             LRESULT(0)
@@ -976,6 +1145,7 @@ unsafe extern "system" fn pop_proc(
         WM_LBUTTONDOWN => {
             let px = (lparam.0 & 0xFFFF) as i16 as i32;
             let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut post = PopPost::Stay;
             POP.with(|c| {
                 if let Some(st) = c.borrow_mut().as_mut() {
                     let (x, y) = st.surface.client_to_content(px, py);
@@ -989,11 +1159,29 @@ unsafe extern "system" fn pop_proc(
                     }
                     let act = st.hits.iter().find(|b| x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h).map(|b| b.action.clone());
                     if let Some(a) = act {
-                        execute_action(st, a);
-                        paint_popover(st);
+                        post = execute_action(st, a);
+                        if matches!(post, PopPost::Stay) {
+                            paint_popover(st);
+                        }
                     }
                 }
             });
+            match post {
+                PopPost::Stay => {}
+                PopPost::CloseOnly => { let _ = DestroyWindow(hwnd); }
+                PopPost::CloseAndStudio => {
+                    let _ = DestroyWindow(hwnd);
+                    studio::open_studio_window();
+                }
+                PopPost::CloseAndPalette => {
+                    let _ = DestroyWindow(hwnd);
+                    palette_ui::open_palette_window();
+                }
+                PopPost::CloseAndSnap(zone, og, ig) => {
+                    let _ = DestroyWindow(hwnd);
+                    snap::snap_foreground_window(zone, og, ig);
+                }
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -1007,7 +1195,16 @@ unsafe extern "system" fn pop_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
-            POP.with(|c| *c.borrow_mut() = None);
+            POP.with(|c| {
+                if let Some(st) = c.borrow_mut().take() {
+                    LAST_CLOSED.with(|lc| {
+                        let keep_existing = lc.borrow().is_some_and(|(k, t)| k == st.kind && t.elapsed() < Duration::from_millis(320));
+                        if !keep_existing {
+                            *lc.borrow_mut() = Some((st.kind, Instant::now()));
+                        }
+                    });
+                }
+            });
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

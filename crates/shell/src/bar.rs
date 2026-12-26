@@ -34,7 +34,7 @@ use win10ui_platform::{
     network::{self, NetworkSampler, NetworkSpeed},
     probe,
     screenshot_stash::ScreenshotWatcher,
-    snap, stats, taskbar, wallpaper,
+    snap, stats, taskbar, wallpaper, win_key,
     windows as win_enum,
 };
 use windows::core::{w, Interface};
@@ -50,17 +50,17 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_WIN,
-    TME_LEAVE, TRACKMOUSEEVENT, VK_A, VK_C, VK_DOWN, VK_E, VK_LEFT, VK_P, VK_RIGHT, VK_SPACE,
-    VK_UP, VK_V,
+    GetAsyncKeyState, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    MOD_ALT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT, VK_A, VK_C, VK_CONTROL, VK_DOWN, VK_E, VK_H,
+    VK_LEFT, VK_P, VK_RIGHT, VK_SPACE, VK_T, VK_UP, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
-    PostQuitMessage, RegisterClassW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-    CS_HREDRAW, CS_VREDRAW, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SW_HIDE,
-    SW_SHOWNOACTIVATE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    KillTimer, PostQuitMessage, RegisterClassW, SetTimer, SetWindowPos, ShowWindow,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, MSG,
+    SWP_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_TIMER, WNDCLASSW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows_numerics::Vector3;
 
@@ -79,6 +79,8 @@ const HK_SNAP_DOWN: i32 = 107;
 const HK_SNAP_CENTER: i32 = 108;
 const HK_CLIPBOARD: i32 = 109;
 const HK_QUICK_SETTINGS: i32 = 110;
+const HK_TOGGLE_BAR: i32 = 111;
+const HK_CLICK_THROUGH: i32 = 112;
 
 // Segoe MDL2 Assets glyphs (native on every Win10 & Win11)
 const ICON_GRID: char = '\u{F0E2}';
@@ -119,6 +121,7 @@ struct MonitorOverlay {
     hovered_idx: Option<usize>,
     hovered_app_idx: Option<usize>,
     pressed_idx: Option<usize>,
+    hidden_for_game: bool,
     island_glow: Vec<Animated>,
     icon_scales: [Animated; 10],
     tracking_mouse: bool,
@@ -155,8 +158,8 @@ struct ShellState {
     custom_values: Vec<(String, String, bool)>,
     timer_end: Option<(Instant, String)>,
     win_cycle_idx: usize,
+    manual_hidden: bool,
     in_fullscreen_yield: bool,
-    bar_hidden_for_game: bool,
     anim_timer_on: bool,
     last_slow_poll: Instant,
     last_very_slow_poll: Instant,
@@ -183,19 +186,39 @@ pub fn session_telemetry() -> (u64, u64) {
     })
 }
 
-pub fn shutdown_all() {
-    popovers::close_popover();
-    palette_ui::close_palette();
-    studio::close_studio();
+pub fn toggle_bar_visibility() {
     STATE.with(|cell| {
-        if let Some(sh) = cell.borrow().as_ref() {
+        if let Some(sh) = cell.borrow_mut().as_mut() {
+            sh.manual_hidden = !sh.manual_hidden;
             for ov in &sh.overlays {
+                let cmd = if sh.manual_hidden { SW_HIDE } else { SW_SHOWNOACTIVATE };
                 unsafe {
-                    let _ = DestroyWindow(ov.hwnd);
+                    let _ = ShowWindow(ov.hwnd, cmd);
                 }
+            }
+            if sh.manual_hidden {
+                popovers::close_popover();
             }
         }
     });
+}
+
+pub fn shutdown_all() {
+    win_key::uninstall();
+    popovers::close_popover();
+    palette_ui::close_palette();
+    studio::close_studio();
+    let hwnds: Vec<HWND> = STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|sh| sh.overlays.iter().map(|o| o.hwnd).collect())
+            .unwrap_or_default()
+    });
+    for h in hwnds {
+        unsafe {
+            let _ = DestroyWindow(h);
+        }
+    }
     taskbar::restore_taskbar(None);
     unsafe {
         PostQuitMessage(0);
@@ -363,8 +386,8 @@ pub fn run_bar(
             custom_values: Vec::new(),
             timer_end: None,
             win_cycle_idx: 0,
+            manual_hidden: false,
             in_fullscreen_yield: false,
-            bar_hidden_for_game: false,
             anim_timer_on: false,
             last_slow_poll: Instant::now() - Duration::from_secs(5),
             last_very_slow_poll: Instant::now(),
@@ -378,9 +401,13 @@ pub fn run_bar(
         // Record true time-to-first-visible-bar BEFORE heavier Start Menu icon & DDC/CI hardware scans
         shell.startup_ms = startup_t0.elapsed().as_millis() as u64;
 
-        // Now populate hardware DDC/CI monitor brightness and installed Start Menu apps + exact HICONs
+        // Now populate hardware DDC/CI monitor brightness and installed Start Menu apps (up to 64 for search!)
         shell.displays = brightness::query_all_monitors_brightness();
-        shell.installed_apps = apps::scan_installed_apps(24);
+        shell.installed_apps = apps::scan_installed_apps(64);
+        let enable_win_hook = !shell.try_mode && shell.cfg.replace_win_key && smoke_ms.is_none();
+        if enable_win_hook {
+            win_key::install(primary_hwnd.0 as isize, true);
+        }
 
         STATE.with(|cell| *cell.borrow_mut() = Some(shell));
 
@@ -395,6 +422,8 @@ pub fn run_bar(
         let _ = RegisterHotKey(Some(primary_hwnd), HK_SNAP_CENTER, mod_wa, VK_C.0 as u32);
         let _ = RegisterHotKey(Some(primary_hwnd), HK_CLIPBOARD, mod_wa, VK_V.0 as u32);
         let _ = RegisterHotKey(Some(primary_hwnd), HK_QUICK_SETTINGS, mod_wa, VK_A.0 as u32);
+        let _ = RegisterHotKey(Some(primary_hwnd), HK_TOGGLE_BAR, mod_wa, VK_H.0 as u32);
+        let _ = RegisterHotKey(Some(primary_hwnd), HK_CLICK_THROUGH, mod_wa, VK_T.0 as u32);
 
         let _ = SetTimer(Some(primary_hwnd), TIMER_TICK, 500, None);
         if let Some(ms) = smoke_ms {
@@ -435,6 +464,7 @@ pub fn run_bar(
             DispatchMessageW(&msg);
         }
 
+        win_key::uninstall();
         for hk in [
             HK_STUDIO,
             HK_PROFILE,
@@ -446,6 +476,8 @@ pub fn run_bar(
             HK_SNAP_CENTER,
             HK_CLIPBOARD,
             HK_QUICK_SETTINGS,
+            HK_TOGGLE_BAR,
+            HK_CLICK_THROUGH,
         ] {
             let _ = UnregisterHotKey(Some(primary_hwnd), hk);
         }
@@ -533,6 +565,7 @@ fn create_monitor_overlay(
             hovered_idx: None,
             hovered_app_idx: None,
             pressed_idx: None,
+            hidden_for_game: false,
             island_glow: Vec::new(),
             icon_scales: [Animated::new(1.0); 10],
             tracking_mouse: false,
@@ -644,6 +677,7 @@ fn rebuild_all_overlays(sh: &mut ShellState, animate: bool) {
         let ov = &mut sh.overlays[idx];
         ov.overlay_origin_dip = (ov_x_dip, ov_y_dip);
         ov.overlay_size_px = (px_w as f32, px_h as f32);
+        let _ = ov.root.SetOpacity(sh.cfg.glass.bar_opacity.clamp(0.15, 1.0));
 
         unsafe {
             let _ = SetWindowPos(ov.hwnd, Some(HWND_TOPMOST), px_x, px_y, px_w, px_h, SWP_NOACTIVATE);
@@ -1061,24 +1095,35 @@ fn handle_tick(sh: &mut ShellState) {
             if sh.last_cfg_mtime != Some(mtime) {
                 sh.last_cfg_mtime = Some(mtime);
                 sh.cfg = config_io::load_or_create_config();
+                win_key::set_enabled(!sh.try_mode && sh.cfg.replace_win_key);
                 rebuild_all_overlays(sh, true);
                 return;
             }
         }
     }
 
+    if sh.manual_hidden {
+        return;
+    }
+
     if sh.cfg.game_mode.auto_yield_fullscreen {
         let fs = fullscreen::detect_fullscreen();
-        sh.in_fullscreen_yield = fs.should_yield();
-        if sh.in_fullscreen_yield && !sh.bar_hidden_for_game && !sh.try_mode {
-            sh.bar_hidden_for_game = true;
-            for ov in &sh.overlays {
+        sh.in_fullscreen_yield = !matches!(fs.state, fullscreen::FullscreenState::Normal);
+        for ov in &mut sh.overlays {
+            let yield_here = !sh.try_mode && fs.should_yield_on(ov.monitor.handle);
+            if yield_here && !ov.hidden_for_game {
+                ov.hidden_for_game = true;
                 unsafe { let _ = ShowWindow(ov.hwnd, SW_HIDE); }
+            } else if !yield_here && ov.hidden_for_game {
+                ov.hidden_for_game = false;
+                unsafe { let _ = ShowWindow(ov.hwnd, SW_SHOWNOACTIVATE); }
             }
-            return;
-        } else if !sh.in_fullscreen_yield && sh.bar_hidden_for_game {
-            sh.bar_hidden_for_game = false;
-            for ov in &sh.overlays {
+        }
+    } else {
+        sh.in_fullscreen_yield = false;
+        for ov in &mut sh.overlays {
+            if ov.hidden_for_game {
+                ov.hidden_for_game = false;
                 unsafe { let _ = ShowWindow(ov.hwnd, SW_SHOWNOACTIVATE); }
             }
         }
@@ -1159,9 +1204,13 @@ unsafe extern "system" fn wnd_proc(
             let mut pt = POINT { x: sx, y: sy };
             let _ = ScreenToClient(hwnd, &mut pt);
 
+            let ctrl_held = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
             let is_hit = STATE.with(|cell| {
                 let borrow = cell.borrow();
                 let Some(sh) = borrow.as_ref() else { return false };
+                if sh.cfg.geometry.click_through && !ctrl_held {
+                    return false;
+                }
                 let Some(ov) = sh.overlays.iter().find(|o| o.hwnd == hwnd) else { return false };
                 let scale = ov.monitor.rect.scale;
                 hit_test_island(ov, pt.x as f32 / scale, pt.y as f32 / scale).is_some()
@@ -1417,13 +1466,15 @@ unsafe extern "system" fn wnd_proc(
                 popovers::close_popover();
                 palette_ui::close_palette();
                 studio::close_studio();
-                STATE.with(|cell| {
-                    if let Some(sh) = cell.borrow().as_ref() {
-                        for ov in &sh.overlays {
-                            let _ = DestroyWindow(ov.hwnd);
-                        }
-                    }
+                let hwnds: Vec<HWND> = STATE.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .map(|sh| sh.overlays.iter().map(|o| o.hwnd).collect())
+                        .unwrap_or_default()
                 });
+                for h in hwnds {
+                    let _ = DestroyWindow(h);
+                }
                 PostQuitMessage(0);
                 return LRESULT(0);
             }
@@ -1479,6 +1530,21 @@ unsafe extern "system" fn wnd_proc(
                             let _ = config_io::save_config(&sh.cfg);
                             rebuild_all_overlays(sh, true);
                         }
+                        HK_TOGGLE_BAR => {
+                            sh.manual_hidden = !sh.manual_hidden;
+                            for ov in &sh.overlays {
+                                let cmd = if sh.manual_hidden { SW_HIDE } else { SW_SHOWNOACTIVATE };
+                                let _ = ShowWindow(ov.hwnd, cmd);
+                            }
+                            if sh.manual_hidden {
+                                popovers::close_popover();
+                            }
+                        }
+                        HK_CLICK_THROUGH => {
+                            sh.cfg.geometry.click_through = !sh.cfg.geometry.click_through;
+                            let _ = config_io::save_config(&sh.cfg);
+                            repaint_all_overlays(sh);
+                        }
                         HK_SNAP_LEFT if sh.cfg.snap.enabled => { snap::snap_foreground_window(SnapZone::LeftHalf, og, ig); }
                         HK_SNAP_RIGHT if sh.cfg.snap.enabled => { snap::snap_foreground_window(SnapZone::RightHalf, og, ig); }
                         HK_SNAP_UP if sh.cfg.snap.enabled => { snap::snap_foreground_window(SnapZone::TopHalf, og, ig); }
@@ -1486,6 +1552,40 @@ unsafe extern "system" fn wnd_proc(
                         HK_SNAP_CENTER if sh.cfg.snap.enabled => { snap::snap_foreground_window(SnapZone::CenterFocus, og, ig); }
                         _ => {}
                     }
+                }
+            });
+            LRESULT(0)
+        }
+        m if m == win_key::WM_APP_WIN_KEY => {
+            STATE.with(|cell| {
+                if let Some(sh) = cell.borrow().as_ref() {
+                    let mut cur = POINT::default();
+                    let _ = GetCursorPos(&mut cur);
+                    let mon = sh
+                        .overlays
+                        .iter()
+                        .map(|o| &o.monitor)
+                        .find(|m| {
+                            cur.x >= m.physical_rect.left
+                                && cur.x < m.physical_rect.right
+                                && cur.y >= m.physical_rect.top
+                                && cur.y < m.physical_rect.bottom
+                        })
+                        .unwrap_or(&sh.overlays[0].monitor);
+                    let ax = (mon.physical_rect.left + mon.physical_rect.right) / 2;
+                    let ay = mon.physical_rect.bottom - 72;
+                    popovers::toggle_popover(
+                        &sh.gfx,
+                        sh.palette,
+                        PopoverKind::StartSearch,
+                        ax,
+                        ay,
+                        mon.physical_rect.left,
+                        mon.physical_rect.right,
+                        mon.rect.scale,
+                        true,
+                        snapshot_popover_data(sh),
+                    );
                 }
             });
             LRESULT(0)

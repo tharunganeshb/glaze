@@ -1,5 +1,5 @@
 @echo off
-title Glaze v2.0.0 — Restore Windows Taskbar
+title Glaze v2.1.0 — Restore Windows Taskbar
 setlocal
 set "EXE=%~dp0dist\glaze.exe"
 if not exist "%EXE%" set "EXE=%~dp0glaze.exe"

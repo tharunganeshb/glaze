@@ -1,5 +1,5 @@
 @echo off
-title Glaze v2.0.0 — Replace Windows Taskbar
+title Glaze v2.1.0 — Replace Windows Taskbar & Start Menu
 setlocal
 set "EXE=%~dp0dist\glaze.exe"
 if not exist "%EXE%" set "EXE=%~dp0glaze.exe"
@@ -9,7 +9,7 @@ if not exist "%EXE%" (
     pause
     exit /b 1
 )
-echo Launching Glaze v2.0.0 (replacing Windows taskbar with automatic watchdog guard)...
-echo Tip: Right-click the bar or press Win+Alt+E -> Safety ^& About -> Quit Glaze to restore your taskbar anytime.
+echo Launching Glaze v2.1.0 (replaces Windows taskbar + Win-key Start Menu with automatic watchdog guard)...
+echo Shortcuts: Win = Glaze Start | Win+Alt+H = Hide/Show Bar | Win+Alt+T = Click-Through | Win+Alt+E = Studio
 start "" "%EXE%"
 endlocal
