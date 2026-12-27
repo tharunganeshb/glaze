@@ -110,16 +110,22 @@ pub fn run_probe() -> ProbeReport {
         Err(_) => (false, false),
     };
 
+    let transparency_enabled = smooth_compose::glass::system_transparency_enabled();
     let win10_acrylic_available = acrylic::is_available();
-    let recommended_backdrop = if os_build >= 22000 && host_backdrop_ok {
+    let recommended_backdrop = if !transparency_enabled {
+        "Solid (Windows Transparency Effects OFF)".to_string()
+    } else if os_build >= 22000 && host_backdrop_ok {
         "HostBackdrop (Win11 native)".to_string()
+    } else if host_backdrop_ok {
+        "HostBackdrop + Liquid Subsurface Glass (Win10 19045)".to_string()
     } else if win10_acrylic_available {
         "Win10Acrylic + WallpaperBlur fallback".to_string()
     } else {
         "WallpaperBlur / Solid".to_string()
     };
 
-    let tb = taskbar::snapshot_taskbar();
+    // Pure read-only inspection (NEVER overwrites workarea_backup.json!)
+    let tb = taskbar::inspect_taskbar();
     let wins = win_enum::list_windows();
     let mut sampler = stats::StatsSampler::default();
     let st = sampler.sample();

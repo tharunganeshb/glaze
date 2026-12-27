@@ -1,5 +1,5 @@
 @echo off
-title Glaze v3.0.0 — Safe Side-by-Side Preview
+title Glaze v6.0.0 — Safe Side-by-Side Preview
 setlocal
 set "EXE=%~dp0dist\glaze.exe"
 if not exist "%EXE%" set "EXE=%~dp0glaze.exe"
@@ -9,6 +9,6 @@ if not exist "%EXE%" (
     pause
     exit /b 1
 )
-echo Launching Glaze v3.0.0 in --try mode (floats beside your Windows taskbar without hiding it)...
+echo Launching Glaze v6.0.0 in --try mode (floats beside your Windows taskbar without hiding it)...
 start "" "%EXE%" --try
 endlocal

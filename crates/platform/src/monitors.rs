@@ -1,7 +1,6 @@
-//! Multi-monitor and per-monitor DPI enumeration.
+//! Multi-monitor and per-monitor DPI enumeration (deterministic secondary monitor ordering).
 
-use win10ui_core::layout::MonitorRect;
-use win10ui_core::snap::IntRect;
+use win10ui_core::layout::{IntRect, MonitorRect};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -77,7 +76,7 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
             LPARAM(&mut list as *mut Vec<MonitorInfo> as isize),
         );
     }
-    list.sort_by_key(|m| !m.is_primary);
+    list.sort_by_key(|m| (!m.is_primary, m.physical_rect.left, m.physical_rect.top));
     list
 }
 

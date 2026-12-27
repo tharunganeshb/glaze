@@ -1,5 +1,5 @@
 @echo off
-title Glaze v3.0.0 — Preview + Studio
+title Glaze v6.0.0 — Preview + Studio
 setlocal
 set "EXE=%~dp0dist\glaze.exe"
 if not exist "%EXE%" set "EXE=%~dp0glaze.exe"
@@ -9,6 +9,6 @@ if not exist "%EXE%" (
     pause
     exit /b 1
 )
-echo Launching Glaze v3.0.0 (--try --studio)...
+echo Launching Glaze v6.0.0 (--try --studio)...
 start "" "%EXE%" --try --studio
 endlocal

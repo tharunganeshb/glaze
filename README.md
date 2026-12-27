@@ -1,56 +1,78 @@
 # Glaze — Native Rust Desktop Shell for Windows 10 & 11
 
 <p align="center">
-  <strong>A complete, lightweight native Rust shell for Windows 10 (19045+) &amp; Windows 11: floating frosted-crystal taskbar replacement, native Rust Start Menu, dedicated Power Menu, Live Clock &amp; Month Calendar with Agenda, Right-Side Action Center, Background Processes &amp; Tray Manager, Two-Pane Clipboard History, Dual-Monitor DDC/CI Brightness, Spotlight Command Palette, Win10 Snap Tiling, and Live Customization Studio.</strong>
+  <strong>Glaze v6.0 — Native Rust 3D Volumetric Liquid Glassmorphism Desktop Shell for Windows 10 (19045+) &amp; Windows 11: 6-layer GPU 3D Liquid Glass (crystal-clear optical center + volumetric inner Fresnel bloom + studio specular glare + subsurface caustic orbs), Live 60 FPS Dock Hover Window Previews (<code>DwmRegisterThumbnail</code>), smooth 220 ms spring startup handoff, zero-crash 30 s+ soak stability, Glassmorphism Alt+Tab live-thumbnail Switcher, Multi-Drive Storage modal, native Rust Start Menu with deduplicated scrollable All Apps, WASAPI live audio-reactive wave bars, natural-language event scheduling, Screenshot hover preview &amp; full OLE Drag-and-Drop, Per-Monitor Brightness, Per-App Volume Mixer, Scrollable Clipboard &amp; AI Limits (T3 Code, Codex &amp; Claude Desktop App), and Non-Topmost 10-Tab Studio.</strong>
 </p>
 
 <p align="center">
-  <img src="docs/images/00_hero_white_glass.png" alt="Glaze v3.0 Luminous White Glassmorphism & Studio" width="100%">
+  <img src="docs/images/00_hero_liquid_pink.png" alt="Glaze v6.0 Flagship 3D Volumetric Liquid Pink Floating Taskbar" width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/images/00_hero_desktop.png" alt="Glaze v3.0 Obsidian Dark Glass & Bar Controls" width="100%">
+  <img src="docs/images/22_hover_preview.png" alt="Glaze v6.0 Live 60 FPS Dock Hover Window Preview (DwmRegisterThumbnail + Minimized Fallback)" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/00_hero_desktop.png" alt="Glaze v6.0 Liquid Pink Studio &amp; Floating 3D Glass Bar" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/00_hero_cobalt_plasma.png" alt="Glaze v6.0 Cobalt 3D Volumetric Glassmorphism" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/00_hero_pink_quartz.png" alt="Glaze v6.0 Pink Quartz Light Liquid Glassmorphism" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/00_hero_white_glass.png" alt="Glaze v6.0 Vision Frost Light Glassmorphism" width="100%">
 </p>
 
 > **Inspiration & License (GNU GPL-3.0):** Glaze is free software licensed under **GNU GPL-3.0-only** ([LICENSE](LICENSE)). It is deeply inspired by [fursonek/smooth](https://github.com/fursonek/smooth) and builds on its permissive **MIT / Apache-2.0** rendering & physics crates (`smooth-motion`, `smooth-shapes`, `smooth-compose` — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Glaze's shell, Windows 10 platform layer, native Rust Start Menu, Action Center, Calendar & Agenda, Background Processes & Tray Manager, Two-Pane Clipboard, 4 Glass Surface Styles, 2-Stop Color Gradients, Click-Through Mode, and Live Studio are written natively in Rust with zero Electron, zero WebView2, and zero `explorer.exe` injection.
 
 ---
 
-## What's New in v3.0.0
+## What's New in v6.0.0
 
-- **Complete Native Rust Windows 10/11 Flyouts:**
-  - **Native Rust Start Menu (`Win` key):** Borderless floating 24-app icon grid, live type-to-filter across 64+ installed apps with lazy Win32 `HICON` loading, and a quiet `Settings / Lock / Power` footer opening a **dedicated Power Menu modal** (`Lock`, `Sleep`, `Sign Out`, `Restart`, `Shut Down` with 2-click safety confirm).
-  - **Date, Live Ticking Clock & Full Month Calendar (`Win+Alt+D` or Clock click):** Large ticking `HH:MM:SS` readout, full navigable `< Now >` 6-week calendar grid, and Today's Agenda list (restoring the Windows 10 agenda feature removed in Windows 11).
-  - **Right-Side Action Center & Notifications (`Win+Alt+N` or Bell icon):** Right-docked frosted drawer with persistent session notifications, DND/Quiet mode, Clear All, and 4×2 Quick Actions (**Location**, **Night light**, **Network**, **Airplane**, **All settings**, **Project**, **VPN**, **Screen snip**).
-  - **Background Processes & System Tray Manager (`Win+Alt+B` or `^` icon):** Real-time list of active background apps with native Win32 icons, instance counts, RAM usage, **Open Folder**, and safe 2-click **End Task** + full **Task Manager** & **Startup Apps** buttons.
-  - **Two-Pane Frosted Clipboard History (`Win+Alt+V`):** Filter pills (`All | Links | Text | Colors`), live wrapped preview + hex color swatches, `Copy`, `Pin / Unpin`, `Clean URL`, and `Delete`.
-- **Deep Visual Customization (Studio `Win+Alt+E`):**
-  - **4 Glass Surface Styles:** `Frosted Crystal`, `Pure Acrylic`, `Velvet Matte`, and `Liquid Prism`.
-  - **8 Curated Color Palettes:** `Crystal White`, `Nordic Ice`, `Obsidian Glass`, `Aurora Slate`, `Rose Quartz`, `Emerald Mist`, `Amber Dusk`, and `Auto Wallpaper`.
-  - **Custom 2-Stop Color Gradients:** One-click `Ocean`, `Sunset`, `Mint`, and `Prism` dual-hue glass washes (or any hex pair in `config.toml`).
-  - **GPU Bar Transparency (`15%–100%`)**, **Click-Through Mode (`Win+Alt+T`, hold `Ctrl` to interact)**, **Hide / Show Shortcut (`Win+Alt+H`)**, **5 Hover Animation Styles**, **5 Spring Physics Presets**, **4 Scroll-Over-Bar Actions**, and **Middle-Click App Verb (`Close App` / `New Window`)**.
-- **Working Timer & Pomodoro Engine:** Real `Running / Paused / Done` state machine with live **Pause / Resume / +5 min / Stop** controls in Home Panel, completion alert in Action Center, and automatic 15s clear.
-- **Zero-Crash Stability & Low Idle CPU:** Eliminated all re-entrant `RefCell` borrows on click/hotkey/close, added `catch_unwind` FFI guards + `%LOCALAPPDATA%\Win10BetterUI\crash.txt` logging, dirty-flag 1Hz painting, on-demand DDC/CI hardware queries, and bounded 64-entry icon caching.
+- **6-Layer 3D Volumetric Liquid Glassmorphism Engine (with Live `3D Glass Clarity` Slider):**
+  - Re-engineered the DirectComposition + Direct2D optical stack (`vendor/compose/src/{glass.rs, painter.rs}`, `theme_palettes.rs`) to deliver authentic 3D Liquid Glass: `1.85×` live backdrop saturation boost, crystal-clear blurred optical center (`clarity = 0.72`, `tint_opacity = 0.42`), **6-ring volumetric inner Fresnel rim bloom (`inner_fresnel_bloom`)**, rim-hugging hot-pink/cyan/coral subsurface caustics, and pinpoint top/bottom studio specular glare streaks (`specular_streak`) with crisp text contrast over both dark and pure-white apps.
+- **Live 60 FPS Dock Hover Window Previews (`hover_preview.rs`):**
+  - Hovering any dock app icon smoothly opens a non-activating 3D Liquid Glass `DwmRegisterThumbnail` preview card anchored above that icon: up to 3 live windows side-by-side per app, clean minimized icon fallback card, quick `×` close button, click-to-activate, smooth horizontal glide reusing a single HWND across adjacent icons, and a 340 ms pointer-bridge grace timer.
+- **Zero-Crash Stability & Smooth 220 ms Startup Handoff:**
+  - Permanently fixed the 10–15 s auto-stop crash by eliminating the `WM_APP + 42` collision (`WM_APP_WORKER_READY` moved to `WM_APP + 100`), converting every `wnd_proc` `RefCell` borrow across all shell windows to non-panicking `try_borrow`/`try_borrow_mut`, and removing `taskbar::restore_taskbar` from `panic::set_hook`.
+  - Replaced blocking `SPIF_SENDCHANGE` with non-blocking `SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0)`, painted Glaze *before* hiding `Shell_TrayWnd`, and added a silky 220 ms DirectComposition spring slide-up + fade-in transition.
+- **Smooth-Parity+ Productivity & Polish Upgrades:**
+  - **WASAPI Live Audio-Reactive Wave Bars** (`IAudioMeterInformation::GetPeakValue`) + click song title in Home Panel to focus the active audio player.
+  - **Natural-Language Event Scheduling** (`"Dentist tomorrow 3pm"`, `$3.50` price guard) in Home Panel & Command Palette (`event ...` / `cal ...`) with live personal-event countdown in the center Pill.
+  - **Comma-Formatted Calculator** (`5,000 + 250 = 5250`), **Accent-Insensitive Search** (`cafe` → `Café`) across Start, Command Palette, Clipboard, and Alt+Tab, **Clipboard `Clear` Unpinned** button + Space-key guard, **Claude Desktop App Local AI Limits** reader, **Alt+Tab Centered Last Row**, **Deduplicated Start Menu Shortcuts**, modern **Snipping Tool `"Draw on it"`**, **`"Run as Administrator"`** in App Context Menu, and **`dist/SHA256SUMS.txt`**.
 
 ---
 
 ## Gallery (Every Native Rust Modal & Studio View)
 
-### Native Rust Start Menu & Dedicated Power Menu
+### Live Dock Hover Previews, Alt+Tab Switcher, Storage & Screenshot Drag
 
-| Borderless Floating Start Menu (`Win` key) | Dedicated Power Menu (2-Click Safety Confirm) |
+| Live Dock Hover Preview (`DwmRegisterThumbnail` + Minimized) | Live-Thumbnail Alt+Tab Switcher (`Alt+Tab`) |
 |---|---|
-| ![Glaze Start Menu](docs/images/08_start_search.png) | ![Power Menu](docs/images/16_power_menu.png) |
+| ![Glaze Live Dock Hover Preview](docs/images/22_hover_preview.png) | ![Glaze Alt+Tab Switcher](docs/images/18_alt_tab_switcher.png) |
 
-### Rewritten Windows 10 Right-Side Flyouts
-
-| Live Ticking Clock, Month Calendar & Agenda (`Win+Alt+D`) | Right-Side Action Center & Quick Actions (`Win+Alt+N`) |
+| Multi-Drive Storage & Disks Modal | Screenshot Hover Preview & OLE Drag-and-Drop |
 |---|---|
-| ![Calendar Flyout](docs/images/12_calendar.png) | ![Action Center](docs/images/13_action_center.png) |
+| ![Storage & Disks Modal](docs/images/17_disks_storage.png) | ![Screenshot Preview & Drag](docs/images/21_screenshot_preview.png) |
 
-| Background Processes & Tray Manager (`Win+Alt+B`) | Two-Pane Frosted Clipboard History (`Win+Alt+V`) |
+| Dedicated Power Menu (Hibernate + Shift WinRE) | Spotlight Command Palette (`5,000 + 250`) |
 |---|---|
-| ![Background Processes & Tray](docs/images/14_tray_manager.png) | ![Clipboard History](docs/images/15_clipboard.png) |
+| ![Power Menu](docs/images/16_power_menu.png) | ![Command Palette](docs/images/09_command_palette.png) |
+
+### Native Rust Start Menu (Scrollable All Apps) & Flyouts
+
+| Start Menu & Scrollable All Apps (`Win` key) | Live Ticking Clock, Month Calendar & Agenda (`Ctrl+Alt+D`) |
+|---|---|
+| ![Glaze Start Menu](docs/images/08_start_search.png) | ![Calendar Flyout](docs/images/12_calendar.png) |
+
+| Scrollable Clipboard History (`Ctrl+Shift+V`) | Glaze Studio — Shortcuts & Privacy |
+|---|---|
+| ![Clipboard History](docs/images/15_clipboard.png) | ![Studio Privacy](docs/images/20_studio_privacy.png) |
 
 ### Glaze Studio — Glass Styles, 8 Palettes, 2-Stop Gradients & Controls
 
@@ -78,24 +100,28 @@
 
 ---
 
-## Keyboard Shortcuts & Mouse Verbs
+## Keyboard Shortcuts & Mouse Verbs (Custom Non-Conflicting Defaults)
 
 | Shortcut / Action | Behavior |
 |---|---|
-| `Win` (lone tap) | Toggle **Glaze Native Rust Start Menu** (all `Win+E/D/L/R/Shift+S` chords work normally) |
-| `Win + 1…9` | Focus or toggle app #1–#9 on the floating bar |
-| `Win + Alt + H` | **Hide / Reappear** the floating Glaze bar on every monitor |
-| `Win + Alt + T` | Toggle **Click-Through Mode** (hold **`Ctrl`** anytime to click the bar) |
-| `Win + Alt + E` | Open **Glaze Studio** (or right-click any empty area of the bar) |
-| `Win + Alt + Space` | Open **Spotlight Command Palette** (math, units, timers, 10 web search engines) |
-| `Win + Alt + A` | Open **Quick Settings** (Display 1 & Display 2 brightness, volume, Eyedropper) |
-| `Win + Alt + N` | Open **Right-Side Action Center & Notifications Drawer** |
-| `Win + Alt + D` | Open **Date, Live Ticking Clock & Month Calendar Flyout** |
-| `Win + Alt + B` | Open **Background Processes & System Tray Manager** |
-| `Win + Alt + V` | Open **Two-Pane Frosted Clipboard History** |
-| `Win + Alt + P` | Cycle Workspace Profile (`Work` / `Dev` / `Focus` / `Gaming`) |
-| `Win + Alt + Arrows / C` | **Win10 Snap Tiling** (Left / Right / Top / Bottom / Center Focus) |
-| **Middle-click app icon** | **Close Window** (default) or **Launch New Window** (configurable in Studio) |
+| `Win` (lone tap) | Toggle **Glaze Native Rust Start Menu** + Scrollable All Apps (all `Win+*` chords pass through) |
+| `Alt + Tab` | Open **Glaze Glassmorphism Live-Thumbnail Window Switcher** (filter, `1–9` jump, `Del` close) |
+| `Alt + Space` | Open **Spotlight Command Palette** (math, units, timers, web search) |
+| `Ctrl + Alt + Q` | Open **Quick Settings** (per-monitor brightness, inline Per-App Volume Mixer, Eyedropper) |
+| `Ctrl + Shift + V` | Open **Scrollable Two-Pane Clipboard History** |
+| `Ctrl + Alt + T` | Open **Background Processes & System Tray Manager** |
+| `Ctrl + Alt + N` | Open **Right-Side Action Center & Notifications Drawer** |
+| `Ctrl + Alt + D` | Open **Date, Live Ticking Clock & Month Calendar Flyout** |
+| `Ctrl + Alt + F` | Quick-toggle **Focus Timer** in center pill |
+| `Ctrl + Alt + H` | **Hide / Reappear** the floating Glaze bar on every monitor |
+| `Ctrl + Alt + X` | Toggle **Click-Through Mode** (hold `Ctrl` to interact while active) |
+| `Ctrl + Alt + M` | **Show Desktop** (or click the far-right corner strip on the bar) |
+| `Ctrl + Alt + ,` / `Win + Alt + E` | Open **Glaze Studio v6.0** (non-topmost 10-tab glass settings window) |
+| `Ctrl + Alt + 1…9` | Focus or toggle app #1–#9 on the floating bar |
+| `Ctrl + Alt + P` | Cycle Workspace Profile (`Work` / `Dev` / `Focus` / `Gaming`) |
+| **Hover app icon** | Open **Live 60 FPS 3D Glass Window Preview** (up to 3 windows, click to focus, `×` to close) |
+| **Right-click app icon** | Open safe **App Context Menu** (`Switch`, `New Window`, `Run as Administrator`, `Open File Location`, `Close`) |
+| **Middle-click app icon** | **Close Window** (default) or **Launch New Window** |
 | **Shift + Click app icon** | Launch a new instance of that application |
 | **Mouse wheel over bar** | Adjust **Volume**, **Per-Monitor Brightness**, **Switch Windows**, or **Cycle Profile** |
 
@@ -107,10 +133,11 @@ Measured live on the development workstation (**Intel Xeon E5-1650 @ 3.20 GHz (6
 
 | Metric | Measured Value |
 |---|---|
-| **Executable size (`glaze.exe`)** | **1.30 MB** (`1,358,848 bytes`, zero runtime dependencies) |
-| **Time to first visible bar** | **246–297 ms** |
-| **Private memory (two 1080p monitors)** | **33.0–36.4 MB** (`49.5–51.5 MB` working set) |
-| **Idle CPU (12s dual-monitor soak)** | **0.22% total CPU** (`2.6%` of 1 core out of 12 threads, with Disks/RAM/CPU/Clock/Media active) |
+| **Executable size (`glaze.exe`)** | **1.65 MB** (`1,734,656 bytes`, zero runtime dependencies; SHA-256 in `dist/SHA256SUMS.txt`) |
+| **Smooth taskbar handoff & glide-in** | **453–894 ms** (`Shell_TrayWnd` hidden + 220 ms DirectComposition spring slide-in, down from ~3 s) |
+| **30-second live dual-monitor soak** | **ExitCode=0, CrashLog=False, EventErrors=0**, taskbar & work-area restored (`TrayVis=True`, `WorkBottom=1040`) |
+| **Private memory (two 1080p monitors)** | **57–88 MB** (`64–90 MB` working set with 6-layer 3D Fresnel glass + DWM hover preview active) |
+| **Idle CPU (18 s dual-monitor soak)** | **0.88% total CPU** (with GPU Gaussian blur + 3D inner Fresnel bloom + live Disks/RAM/CPU/Clock/Media) |
 | **Watchdog guard process (`--guard`)** | **< 1.5 MB** (sleeps in `WaitForSingleObject`, 0% CPU) |
 | **Explorer injection / system file edits** | **None** — runs cleanly beside `explorer.exe` and restores taskbars on exit/crash |
 

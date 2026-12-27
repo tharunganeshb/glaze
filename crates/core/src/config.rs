@@ -29,6 +29,44 @@ pub enum AutoHideMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum DockMode {
+    /// Reserves monitor work area so maximized apps dock flush above Glaze (zero floating gap).
+    #[default]
+    ReserveSpace,
+    /// Reclaims 100% screen height; Glaze slides away when a window reaches it and reveals on edge touch.
+    AutoHideSmart,
+    /// Reclaims 100% screen height; Glaze stays floating over the bottom edge.
+    FloatOver,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AiBarDisplayMode {
+    #[default]
+    RingsOnly,
+    WithNumbers,
+    WithNames,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoItem {
+    pub id: u64,
+    pub text: String,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarEvent {
+    pub id: u64,
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub time: String,
+    pub title: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
     #[default]
     Dark,
@@ -93,15 +131,67 @@ pub enum MonitorAppFilter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ColorPalettePreset {
+    /// Flagship Liquid Pink / Rose Plasma Glassmorphism (Dark, translucent magenta/cyan/coral orbs)
     #[default]
-    CrystalWhite,
-    ObsidianGlass,
-    AuroraSlate,
-    RoseQuartz,
-    EmeraldMist,
-    AmberDusk,
+    #[serde(alias = "magenta_prism", alias = "rose_quartz")]
+    LiquidPink,
+    /// Airy light-mode Pink Quartz Glassmorphism (Light, translucent pearl-blush + sakura/sky orbs)
+    PinkQuartz,
+    /// Luminous frosted ice-white Glassmorphism (Light)
+    #[serde(alias = "crystal_white")]
+    VisionFrost,
+    /// Warm alabaster & rose-gold frosted glass (Light)
+    PearlMist,
+    /// Cool glacial mint frosted glass (Light)
+    MintGlacier,
+    /// Nordic sapphire frosted ice (Light)
     NordicIce,
+    /// Apple visionOS smoky charcoal glass (Dark)
+    #[serde(alias = "obsidian_glass")]
+    ObsidianVision,
+    /// Royal cobalt-blue plasma glass with luminous cyan rim (Dark)
+    CobaltPlasma,
+    /// Midnight amethyst aurora glass with violet-cyan refraction (Dark)
+    #[serde(alias = "aurora_slate")]
+    AuroraViolet,
+    /// Deep frosted emerald-teal abyss glass (Dark)
+    #[serde(alias = "emerald_mist")]
+    TealAbyss,
+    /// Smoked neutral architectural graphite glass (Dark)
+    #[serde(alias = "amber_dusk")]
+    SmokedGraphite,
+    /// Dynamic adaptive glass tinted from the desktop wallpaper
     AutoWallpaper,
+}
+
+impl ColorPalettePreset {
+    pub fn is_light(self) -> bool {
+        matches!(
+            self,
+            Self::PinkQuartz
+                | Self::VisionFrost
+                | Self::PearlMist
+                | Self::MintGlacier
+                | Self::NordicIce
+        )
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::LiquidPink => "Liquid Pink",
+            Self::PinkQuartz => "Pink Quartz",
+            Self::VisionFrost => "Vision Frost",
+            Self::PearlMist => "Pearl Mist",
+            Self::MintGlacier => "Mint Glacier",
+            Self::NordicIce => "Nordic Ice",
+            Self::ObsidianVision => "Obsidian Vision",
+            Self::CobaltPlasma => "Cobalt Plasma",
+            Self::AuroraViolet => "Aurora Violet",
+            Self::TealAbyss => "Teal Abyss",
+            Self::SmokedGraphite => "Smoked Graphite",
+            Self::AutoWallpaper => "Wallpaper",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -167,11 +257,18 @@ pub struct BarGeometry {
     pub scroll_action: BarScrollAction,
     /// Action when middle-clicking an app icon on the dock.
     pub middle_click_action: MiddleClickAction,
-    /// Click-through mode: clicks pass through the floating bar (toggle with Win+Alt+T; hold Ctrl to interact).
+    /// Click-through mode: clicks pass through the floating bar (toggle with Ctrl+Alt+X; hold Ctrl to interact).
     pub click_through: bool,
+    pub dock_mode: DockMode,
     pub auto_hide: AutoHideMode,
     /// Auto-hide reveal edge thickness in pixels.
     pub reveal_zone_px: f32,
+    /// Show far-right Show Desktop edge strip (Fitts's law).
+    pub show_desktop_strip: bool,
+    /// Show foreground keyboard layout indicator (ENG/HI/etc.) in bar.
+    pub show_ime_indicator: bool,
+    /// Hover preview delay in ms for dock window thumbnails.
+    pub hover_preview_delay_ms: u32,
 }
 
 impl Default for BarGeometry {
@@ -179,7 +276,7 @@ impl Default for BarGeometry {
         Self {
             edge: BarEdge::Bottom,
             height: 46.0,
-            edge_margin: 10.0,
+            edge_margin: 8.0,
             island_gap: 10.0,
             corner_radius: 18.0,
             icon_size: 28.0,
@@ -189,21 +286,34 @@ impl Default for BarGeometry {
             scroll_action: BarScrollAction::Volume,
             middle_click_action: MiddleClickAction::CloseWindow,
             click_through: false,
+            dock_mode: DockMode::ReserveSpace,
             auto_hide: AutoHideMode::Never,
             reveal_zone_px: 4.0,
+            show_desktop_strip: true,
+            show_ime_indicator: true,
+            hover_preview_delay_ms: 160,
         }
+    }
+}
+
+fn clamp_finite(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        fallback
     }
 }
 
 impl BarGeometry {
     pub fn clamp(&mut self) {
-        self.height = self.height.clamp(36.0, 68.0);
-        self.edge_margin = self.edge_margin.clamp(0.0, 28.0);
-        self.island_gap = self.island_gap.clamp(4.0, 24.0);
-        self.corner_radius = self.corner_radius.clamp(0.0, self.height * 0.5);
-        self.icon_size = self.icon_size.clamp(20.0, (self.height - 10.0).max(20.0));
-        self.padding_x = self.padding_x.clamp(6.0, 24.0);
-        self.reveal_zone_px = self.reveal_zone_px.clamp(2.0, 16.0);
+        self.height = clamp_finite(self.height, 36.0, 68.0, 46.0);
+        self.edge_margin = clamp_finite(self.edge_margin, 0.0, 28.0, 8.0);
+        self.island_gap = clamp_finite(self.island_gap, 4.0, 24.0, 10.0);
+        self.corner_radius = clamp_finite(self.corner_radius, 0.0, self.height * 0.5, 18.0);
+        self.icon_size = clamp_finite(self.icon_size, 20.0, (self.height - 10.0).max(20.0), 28.0);
+        self.padding_x = clamp_finite(self.padding_x, 6.0, 24.0, 12.0);
+        self.reveal_zone_px = clamp_finite(self.reveal_zone_px, 2.0, 16.0, 4.0);
+        self.hover_preview_delay_ms = self.hover_preview_delay_ms.clamp(0, 2000);
     }
 }
 
@@ -222,6 +332,10 @@ pub struct GlassTheme {
     pub bar_opacity: f32,
     /// Luminous white crystal frost sheen strength (0.0..=1.0).
     pub white_glass_frost: f32,
+    /// Subsurface radial luminous caustic orb glow intensity (0.0..=1.0).
+    pub orb_glow: f32,
+    /// 3D Glass optical clarity (0.0 = denser frost, 1.0 = crystal-clear lens glass).
+    pub clarity: f32,
     /// Custom 2-stop color gradient wash on glass surfaces.
     pub gradient_enabled: bool,
     pub gradient_start: String,
@@ -231,6 +345,8 @@ pub struct GlassTheme {
     pub rim_opacity: f32,
     /// Glass rim thickness in logical pixels (0.0..=3.0).
     pub rim_thickness: f32,
+    /// Drop shadow enabled toggle (disable on bright light wallpapers if preferred).
+    pub shadow_enabled: bool,
     /// Drop shadow strength (0.0..=1.0).
     pub shadow_strength: f32,
     /// Extract adaptive tint & accent from current Windows wallpaper.
@@ -249,24 +365,27 @@ impl Default for GlassTheme {
     fn default() -> Self {
         Self {
             mode: ThemeMode::Dark,
-            palette_preset: ColorPalettePreset::ObsidianGlass,
+            palette_preset: ColorPalettePreset::LiquidPink,
             surface_style: GlassSurfaceStyle::FrostedCrystal,
             backdrop: BackdropMode::Auto,
-            blur_radius: 28.0,
-            tint_opacity: 0.52,
+            blur_radius: 26.0,
+            tint_opacity: 0.42,
             bar_opacity: 1.0,
-            white_glass_frost: 0.65,
-            gradient_enabled: false,
-            gradient_start: "#38BDF8".to_string(),
-            gradient_end: "#818CF8".to_string(),
-            gradient_strength: 0.16,
-            rim_opacity: 0.26,
-            rim_thickness: 1.0,
+            white_glass_frost: 0.82,
+            orb_glow: 0.88,
+            clarity: 0.72,
+            gradient_enabled: true,
+            gradient_start: String::new(),
+            gradient_end: String::new(),
+            gradient_strength: 0.24,
+            rim_opacity: 0.58,
+            rim_thickness: 1.25,
+            shadow_enabled: true,
             shadow_strength: 0.58,
-            use_wallpaper_palette: true,
+            use_wallpaper_palette: false,
             accent_override: None,
             tint_override: None,
-            font_family: "Segoe UI Variable".to_string(),
+            font_family: "Segoe UI".to_string(),
             ui_scale: 1.0,
         }
     }
@@ -274,15 +393,17 @@ impl Default for GlassTheme {
 
 impl GlassTheme {
     pub fn clamp(&mut self) {
-        self.blur_radius = self.blur_radius.clamp(0.0, 48.0);
-        self.tint_opacity = self.tint_opacity.clamp(0.05, 0.98);
-        self.bar_opacity = self.bar_opacity.clamp(0.15, 1.0);
-        self.white_glass_frost = self.white_glass_frost.clamp(0.0, 1.0);
-        self.gradient_strength = self.gradient_strength.clamp(0.0, 0.55);
-        self.rim_opacity = self.rim_opacity.clamp(0.0, 1.0);
-        self.rim_thickness = self.rim_thickness.clamp(0.0, 3.0);
-        self.shadow_strength = self.shadow_strength.clamp(0.0, 1.0);
-        self.ui_scale = self.ui_scale.clamp(0.85, 1.35);
+        self.blur_radius = clamp_finite(self.blur_radius, 0.0, 48.0, 28.0);
+        self.tint_opacity = clamp_finite(self.tint_opacity, 0.15, 0.96, 0.62);
+        self.bar_opacity = clamp_finite(self.bar_opacity, 0.15, 1.0, 1.0);
+        self.white_glass_frost = clamp_finite(self.white_glass_frost, 0.0, 1.0, 0.78);
+        self.orb_glow = clamp_finite(self.orb_glow, 0.0, 1.0, 0.88);
+        self.clarity = clamp_finite(self.clarity, 0.0, 1.0, 0.72);
+        self.gradient_strength = clamp_finite(self.gradient_strength, 0.0, 0.55, 0.24);
+        self.rim_opacity = clamp_finite(self.rim_opacity, 0.0, 1.0, 0.58);
+        self.rim_thickness = clamp_finite(self.rim_thickness, 0.0, 3.0, 1.25);
+        self.shadow_strength = clamp_finite(self.shadow_strength, 0.0, 1.0, 0.58);
+        self.ui_scale = clamp_finite(self.ui_scale, 0.85, 1.35, 1.0);
     }
 }
 
@@ -293,7 +414,7 @@ pub struct MotionConfig {
     pub hover_style: HoverAnimationStyle,
     /// Undamped angular frequency (rad/s), clamped 8.0..=45.0.
     pub spring_omega: f32,
-    /// Damping ratio, clamped 0.45..=1.4.
+    /// Damping ratio, clamped 0.45..=1.0 (Win10 SpringScalarNaturalMotionAnimation limit).
     pub spring_zeta: f32,
     /// Icon hover magnification factor (1.0..=1.5).
     pub hover_magnify: f32,
@@ -327,16 +448,16 @@ impl MotionConfig {
             MotionPreset::Calm => Some((18.0, 1.0)),
             MotionPreset::Instant => None,
             MotionPreset::Custom => Some((
-                self.spring_omega.clamp(8.0, 45.0),
-                self.spring_zeta.clamp(0.45, 1.4),
+                clamp_finite(self.spring_omega, 8.0, 45.0, 24.0),
+                clamp_finite(self.spring_zeta, 0.45, 1.0, 0.85),
             )),
         }
     }
 
     pub fn clamp(&mut self) {
-        self.spring_omega = self.spring_omega.clamp(8.0, 45.0);
-        self.spring_zeta = self.spring_zeta.clamp(0.45, 1.4);
-        self.hover_magnify = self.hover_magnify.clamp(1.0, 1.5);
+        self.spring_omega = clamp_finite(self.spring_omega, 8.0, 45.0, 24.0);
+        self.spring_zeta = clamp_finite(self.spring_zeta, 0.45, 1.0, 0.85);
+        self.hover_magnify = clamp_finite(self.hover_magnify, 1.0, 1.5, 1.18);
     }
 }
 
@@ -444,11 +565,13 @@ pub struct HotkeyMap {
     pub quick_settings: String,
     pub clipboard: String,
     pub alt_tab: String,
-    pub snap_left: String,
-    pub snap_right: String,
-    pub snap_top: String,
-    pub snap_bottom: String,
-    pub snap_center: String,
+    pub tray_manager: String,
+    pub action_center: String,
+    pub calendar: String,
+    pub focus_toggle: String,
+    pub toggle_bar: String,
+    pub click_through: String,
+    pub show_desktop: String,
     pub studio_editor: String,
     pub cycle_profile: String,
 }
@@ -456,17 +579,19 @@ pub struct HotkeyMap {
 impl Default for HotkeyMap {
     fn default() -> Self {
         Self {
-            command_palette: "Win+Space".to_string(),
-            quick_settings: "Win+A".to_string(),
-            clipboard: "Win+V".to_string(),
+            command_palette: "Alt+Space".to_string(),
+            quick_settings: "Ctrl+Alt+Q".to_string(),
+            clipboard: "Ctrl+Shift+V".to_string(),
             alt_tab: "Alt+Tab".to_string(),
-            snap_left: "Win+Alt+Left".to_string(),
-            snap_right: "Win+Alt+Right".to_string(),
-            snap_top: "Win+Alt+Up".to_string(),
-            snap_bottom: "Win+Alt+Down".to_string(),
-            snap_center: "Win+Alt+C".to_string(),
-            studio_editor: "Win+Alt+E".to_string(),
-            cycle_profile: "Win+Alt+P".to_string(),
+            tray_manager: "Ctrl+Alt+T".to_string(),
+            action_center: "Ctrl+Alt+N".to_string(),
+            calendar: "Ctrl+Alt+D".to_string(),
+            focus_toggle: "Ctrl+Alt+F".to_string(),
+            toggle_bar: "Ctrl+Alt+H".to_string(),
+            click_through: "Ctrl+Alt+X".to_string(),
+            show_desktop: "Ctrl+Alt+M".to_string(),
+            studio_editor: "Ctrl+Alt+,".to_string(),
+            cycle_profile: "Ctrl+Alt+P".to_string(),
         }
     }
 }
@@ -529,7 +654,10 @@ pub struct AiLimitsConfig {
     pub enabled: bool,
     pub read_t3_code: bool,
     pub read_codex: bool,
+    pub read_claude_app: bool,
     pub custom_json_path: Option<String>,
+    pub bar_display: AiBarDisplayMode,
+    pub notify_low: bool,
 }
 
 impl Default for AiLimitsConfig {
@@ -538,7 +666,10 @@ impl Default for AiLimitsConfig {
             enabled: true,
             read_t3_code: true,
             read_codex: true,
+            read_claude_app: true,
             custom_json_path: None,
+            bar_display: AiBarDisplayMode::RingsOnly,
+            notify_low: true,
         }
     }
 }
@@ -550,6 +681,16 @@ pub struct Config {
     pub replace_taskbar: bool,
     /// Intercept lone Windows-key taps to open Glaze's native Rust Start Menu instead of Win10 Start.
     pub replace_win_key: bool,
+    /// Intercept Alt+Tab to open Glaze's Glassmorphism live-thumbnail Window Switcher.
+    pub replace_alt_tab: bool,
+    /// Start Glaze automatically on Windows sign-in (HKCU Run).
+    pub start_with_windows: bool,
+    /// Remember clipboard history locally (Privacy setting).
+    pub remember_clipboard: bool,
+    /// Show screenshot fly-in pill on capture.
+    pub show_screenshots_in_pill: bool,
+    /// Show all installed apps section inside Start menu.
+    pub show_all_apps_in_start: bool,
     pub file_manager_path: Option<String>,
     pub active_profile: String,
     pub geometry: BarGeometry,
@@ -563,7 +704,13 @@ pub struct Config {
     pub pinned_apps: Vec<String>,
     /// Per-monitor pinned apps: monitor index (0 = Primary, 1 = Secondary) -> list of exe names.
     pub monitor_pinned: BTreeMap<usize, Vec<String>>,
+    /// Legacy string todos (migrated cleanly into `todo_items`).
     pub todos: Vec<String>,
+    /// Interactive To-Do items with completion state and delete support.
+    pub todo_items: Vec<TodoItem>,
+    /// Local Calendar events (no cloud account required).
+    pub calendar_events: Vec<CalendarEvent>,
+    /// Deprecated Snap config kept for backwards-compatible TOML loading only.
     pub snap: SnapConfig,
     pub game_mode: GameModeConfig,
     pub clipboard: ClipboardConfig,
@@ -575,7 +722,7 @@ pub struct Config {
     pub show_seconds: bool,
     /// Do Not Disturb / Focus Assist state for Action Center.
     pub dnd: bool,
-    /// Optional city label for Calendar & Weather flyout.
+    /// Optional city label (unused when Weather omitted).
     pub weather_city: String,
 }
 
@@ -585,6 +732,11 @@ impl Default for Config {
             user_name: std::env::var("USERNAME").unwrap_or_else(|_| "User".to_string()),
             replace_taskbar: true,
             replace_win_key: true,
+            replace_alt_tab: true,
+            start_with_windows: false,
+            remember_clipboard: true,
+            show_screenshots_in_pill: true,
+            show_all_apps_in_start: true,
             file_manager_path: None,
             active_profile: "Work".to_string(),
             geometry: BarGeometry::default(),
@@ -628,7 +780,12 @@ impl Default for Config {
                     icon: "moon".to_string(),
                     dnd: true,
                     auto_hide: Some(AutoHideMode::Smart),
-                    hidden_islands: vec![IslandId::Stats],
+                    hidden_islands: vec![
+                        IslandId::Disks,
+                        IslandId::Memory,
+                        IslandId::Processor,
+                        IslandId::Network,
+                    ],
                     pinned_apps: Vec::new(),
                     accent_override: Some("#A78BFA".to_string()),
                 },
@@ -649,10 +806,20 @@ impl Default for Config {
                 "notepad.exe".to_string(),
             ],
             monitor_pinned: BTreeMap::new(),
-            todos: vec![
-                "Explore Glaze v2.0 White Glassmorphism".to_string(),
+            todos: Vec::new(),
+            todo_items: vec![
+                TodoItem {
+                    id: 1,
+                    text: "Explore Glaze v5.0 Liquid Pink Glassmorphism".to_string(),
+                    done: false,
+                },
             ],
-            snap: SnapConfig::default(),
+            calendar_events: Vec::new(),
+            snap: SnapConfig {
+                enabled: false,
+                outer_gap: 10,
+                inner_gap: 8,
+            },
             game_mode: GameModeConfig::default(),
             clipboard: ClipboardConfig::default(),
             hotkeys: HotkeyMap::default(),
@@ -679,10 +846,25 @@ impl Config {
         self.geometry.clamp();
         self.glass.clamp();
         self.motion.clamp();
+        self.home_panel.focus_minutes = self.home_panel.focus_minutes.clamp(1, 600);
         for ci in &mut self.custom_islands {
             ci.poll_secs = ci.poll_secs.clamp(2, 3600);
         }
         self.clipboard.max_items = self.clipboard.max_items.clamp(10, 500);
+        // Migrate legacy string todos once on load so they never vanish on live refresh
+        if self.todo_items.is_empty() && !self.todos.is_empty() {
+            for (idx, txt) in self.todos.iter().enumerate() {
+                let clean = txt.trim();
+                if !clean.is_empty() {
+                    self.todo_items.push(TodoItem {
+                        id: (idx + 1) as u64,
+                        text: clean.to_string(),
+                        done: false,
+                    });
+                }
+            }
+            self.todos.clear();
+        }
     }
 
     pub fn from_toml(src: &str) -> Result<Self, toml::de::Error> {
@@ -748,7 +930,7 @@ impl Config {
 /// Parses a `#RRGGBB` or `RRGGBB` hex string into normalized `(r, g, b)` floats.
 pub fn parse_hex_rgb(hex: &str) -> Option<(f32, f32, f32)> {
     let s = hex.trim().trim_start_matches('#');
-    if s.len() != 6 {
+    if s.len() != 6 || !s.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&s[0..2], 16).ok()?;
@@ -785,7 +967,7 @@ mod tests {
 
         assert_eq!(cfg.cycle_profile(), "Dev");
         assert_eq!(cfg.cycle_profile(), "Focus");
-        assert!(!cfg.visible_islands().contains(&IslandId::Stats));
+        assert!(!cfg.visible_islands().contains(&IslandId::Memory));
     }
 
     #[test]
@@ -810,6 +992,9 @@ mod tests {
         assert!((g - 189.0 / 255.0).abs() < 1e-4);
         assert!((b - 248.0 / 255.0).abs() < 1e-4);
         assert!(parse_hex_rgb("bad").is_none());
+        // Multi-byte UTF-8 6-byte strings must never panic
+        assert!(parse_hex_rgb("€€").is_none());
+        assert!(parse_hex_rgb("ééé").is_none());
     }
 
     #[test]
@@ -817,9 +1002,11 @@ mod tests {
         let mut cfg = Config::default();
         assert!(cfg.replace_taskbar);
         assert!(cfg.replace_win_key);
+        assert!(cfg.replace_alt_tab);
         assert!(!cfg.geometry.click_through);
+        assert_eq!(cfg.geometry.dock_mode, DockMode::ReserveSpace);
         assert!((cfg.glass.bar_opacity - 1.0).abs() < 1e-4);
-        cfg.glass.palette_preset = ColorPalettePreset::CrystalWhite;
+        cfg.glass.palette_preset = ColorPalettePreset::VisionFrost;
         cfg.glass.white_glass_frost = 1.5;
         cfg.glass.bar_opacity = 0.02;
         cfg.geometry.click_through = true;
@@ -834,7 +1021,7 @@ mod tests {
 
         let toml = cfg.to_toml().unwrap();
         let back = Config::from_toml(&toml).unwrap();
-        assert_eq!(back.glass.palette_preset, ColorPalettePreset::CrystalWhite);
+        assert_eq!(back.glass.palette_preset, ColorPalettePreset::VisionFrost);
         assert_eq!(back.motion.hover_style, HoverAnimationStyle::Bounce);
         assert_eq!(back.geometry.scroll_action, BarScrollAction::Brightness);
         assert_eq!(back.geometry.monitor_app_filter, MonitorAppFilter::ThisMonitorOnly);
@@ -865,5 +1052,31 @@ mod tests {
         assert!(back.glass.gradient_enabled);
         assert_eq!(back.geometry.middle_click_action, MiddleClickAction::NewInstance);
         assert!(back.dnd);
+    }
+
+    #[test]
+    fn v4_glassmorphism_dock_mode_and_todos() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.geometry.dock_mode, DockMode::ReserveSpace);
+        assert!(cfg.replace_alt_tab);
+        assert!(cfg.geometry.show_desktop_strip);
+        assert!(cfg.geometry.show_ime_indicator);
+        assert!(cfg.glass.shadow_enabled);
+        cfg.glass.palette_preset = ColorPalettePreset::CobaltPlasma;
+        cfg.geometry.dock_mode = DockMode::AutoHideSmart;
+        cfg.todo_items.push(TodoItem {
+            id: 42,
+            text: "Test interactive todo".into(),
+            done: true,
+        });
+        let toml = cfg.to_toml().unwrap();
+        let back = Config::from_toml(&toml).unwrap();
+        assert_eq!(back.glass.palette_preset, ColorPalettePreset::CobaltPlasma);
+        assert_eq!(back.geometry.dock_mode, DockMode::AutoHideSmart);
+        assert!(back.todo_items.iter().any(|t| t.id == 42 && t.done));
+        // Backwards compatibility with legacy v3.0 preset names
+        let legacy = "replace_taskbar = true\n[glass]\npalette_preset = \"crystal_white\"\n";
+        let parsed = Config::from_toml(legacy).unwrap();
+        assert_eq!(parsed.glass.palette_preset, ColorPalettePreset::VisionFrost);
     }
 }

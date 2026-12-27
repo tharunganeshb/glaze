@@ -39,23 +39,62 @@ pub enum Backdrop {
 
 pub struct GlassStyle {
     pub backdrop: Backdrop,
-    pub shadow: CompositionNineGridBrush,
+    pub shadow: Option<CompositionNineGridBrush>,
     pub shadow_reach: f32,
+    pub shadow_strength: f32,
+    pub blur_sigma: f32,
 }
 
 impl GlassStyle {
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
-        let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
-        let inset = reach + corner;
-        let n = (inset * 2.0) as u32 + 2;
-        let px = shadow_pixels(n, reach, corner, strength);
-        let layer = gfx.layer()?;
-        layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
-        layer.stretch()?;
-        let nine = gfx.compositor.CreateNineGridBrush()?;
-        nine.SetInsets(inset)?;
-        nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        Self::new_with_blur(gfx, backdrop, scale, strength, 26.0)
+    }
+
+    pub fn new_with_blur(
+        gfx: &Rc<Gfx>,
+        backdrop: Backdrop,
+        scale: f32,
+        strength: f32,
+        blur_sigma: f32,
+    ) -> Result<GlassStyle> {
+        let strength = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        let reach = (34.0 * scale).round();
+        // Cap corner inset to 16 DIPs so 36-43px bars never overflow CompositionNineGridBrush insets.
+        let corner = (16.0 * scale).round();
+        let shadow = if strength > 0.01 {
+            let inset = reach + corner;
+            let n = (inset * 2.0) as u32 + 2;
+            let px = shadow_pixels(n, reach, corner, strength);
+            let layer = gfx.layer()?;
+            layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
+            layer.stretch()?;
+            let nine = gfx.compositor.CreateNineGridBrush()?;
+            nine.SetInsets(inset)?;
+            nine.SetSource(layer.brush())?;
+            Some(nine)
+        } else {
+            None
+        };
+        Ok(GlassStyle {
+            backdrop,
+            shadow,
+            shadow_reach: reach,
+            shadow_strength: strength,
+            blur_sigma: if blur_sigma.is_finite() {
+                blur_sigma.clamp(0.0, 48.0)
+            } else {
+                26.0
+            },
+        })
     }
 }
 
@@ -126,7 +165,7 @@ impl Glass {
         let pos2 = expr(&HSTRING::from(POS))?;
         let pos3 = expr(&HSTRING::from("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?;
         let size = expr(h!("Vector2(g.w, g.h)"))?;
-        let radius = expr(h!("Vector2(Min(g.r, g.h / 2), Min(g.r, g.h / 2))"))?;
+        let radius = expr(h!("Vector2(Max(Min(g.r, Min(g.w, g.h) / 2), 0), Max(Min(g.r, Min(g.w, g.h) / 2), 0))"))?;
 
         let geo = c.CreateRoundedRectangleGeometry()?;
         geo.StartAnimation(h!("Offset"), &pos2)?;
@@ -153,7 +192,7 @@ impl Glass {
         let line = c.CreateRoundedRectangleGeometry()?;
         line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 0.5, g.py - g.h * g.ay + 0.5)"))?)?;
         line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 1, 0), Max(g.h - 1, 0))"))?)?;
-        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Min(g.r, g.h / 2) - 0.5, Min(g.r, g.h / 2) - 0.5)"))?)?;
+        line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Max(Min(g.r, Min(g.w, g.h) / 2) - 0.5, 0), Max(Min(g.r, Min(g.w, g.h) / 2) - 0.5, 0))"))?)?;
         let shape = c.CreateSpriteShapeWithGeometry(&line)?;
         shape.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&shape)?;
@@ -187,12 +226,20 @@ impl Glass {
     /// For glass that lies on other glass. The live backdrop only knows what is behind the window, so
     /// without this the text underneath would shine through. Call it before `style`.
     pub fn over(&self) -> Result<()> {
+        if let Some(prev) = self.frost.borrow_mut().take() {
+            let _ = self.backdrop.Parent()?.Children()?.Remove(&prev);
+        }
         let v = self.gfx.compositor.CreateSpriteVisual()?;
         v.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
         v.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?)?;
         self.backdrop.Parent()?.Children()?.InsertAbove(&v, &self.backdrop)?;
         self.frost.replace(Some(v));
         Ok(())
+    }
+    /// Controls whether the compositor's 1px ShapeVisual rim is drawn.
+    /// Turn off when painting a directional multi-stop Direct2D specular bevel rim to avoid double-rim halos.
+    pub fn set_rim_visible(&self, visible: bool) -> Result<()> {
+        self.rim.SetIsVisible(visible)
     }
     /// A formula in which `g` is the shape.
     fn expr(&self, e: &HSTRING) -> Result<ExpressionAnimation> {
@@ -203,21 +250,59 @@ impl Glass {
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
+        let transparency_on = system_transparency_enabled();
         match &s.backdrop {
-            Backdrop::Live => {
+            Backdrop::Live if transparency_on => {
                 if let Ok(behind) = c.CreateHostBackdropBrush() {
-                    // Raw blur washes colours out; put some life back.
-                    let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
-                    let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
-                    brush.SetSourceParameter(h!("behind"), &behind)?;
-                    self.backdrop.SetBrush(&brush)?;
+                    // True Windows 10/11 Glassmorphism: real GPU GaussianBlur + Saturation boost
+                    // chained on the live host backdrop, checking every COM result cleanly.
+                    let sigma = s.blur_sigma.clamp(0.0, 48.0);
+                    // Vivid 1.85x backdrop saturation (3d-glass-ui.com / Liquid Glass optical color boost!)
+                    let sat_amt = if p.dark { 1.85 } else { 1.55 };
+                    let mut applied = false;
+                    if sigma > 0.5 {
+                        if let Ok(src) = CompositionEffectSourceParameter::Create(h!("behind")) {
+                            if let Ok(src_ef) = src.cast::<IGraphicsEffectSource>() {
+                                let blurred = Effect::blur(src_ef, sigma);
+                                if let Ok(blur_src) = blurred.cast::<IGraphicsEffectSource>() {
+                                    let fx = Effect::saturation(blur_src, sat_amt);
+                                    if let Ok(factory) = c.CreateEffectFactory(&fx) {
+                                        if let Ok(brush) = factory.CreateBrush() {
+                                            if brush.SetSourceParameter(h!("behind"), &behind).is_ok()
+                                                && self.backdrop.SetBrush(&brush).is_ok()
+                                            {
+                                                applied = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                if !applied {
+                                    if let Ok(factory) = c.CreateEffectFactory(&blurred) {
+                                        if let Ok(brush) = factory.CreateBrush() {
+                                            if brush.SetSourceParameter(h!("behind"), &behind).is_ok()
+                                                && self.backdrop.SetBrush(&brush).is_ok()
+                                            {
+                                                applied = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !applied {
+                        if self.backdrop.SetBrush(&behind).is_err() {
+                            self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
+                        }
+                    }
                 } else {
                     self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
                 }
             }
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
-            Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
+            Backdrop::Live | Backdrop::Solid => {
+                self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
+            }
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);
@@ -249,15 +334,21 @@ impl Glass {
 
         let rim = c.CreateLinearGradientBrush()?;
         rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+        rim.SetEndPoint(Vector2 { X: 0.85, Y: 1.0 })?;
         rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.3)))?)?;
+        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.45, ui_color(p.rim.alpha(p.rim.a * 0.45)))?)?;
+        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.alpha(p.rim.a * 0.22)))?)?;
         self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&rim)?;
 
-        self.shadow.SetBrush(&s.shadow)?;
-        let r = s.shadow_reach;
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
-        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+        if let Some(ref sh) = s.shadow {
+            self.shadow.SetIsVisible(s.shadow_strength > 0.01)?;
+            self.shadow.SetBrush(sh)?;
+            let r = s.shadow_reach;
+            self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
+            self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+        } else {
+            self.shadow.SetIsVisible(false)
+        }
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
@@ -397,8 +488,15 @@ impl Glass {
 /// Run one number on a spring in the compositor, starting from where it is and how fast it moves.
 pub fn drive(c: &Compositor, props: &CompositionPropertySet, name: &HSTRING, a: &mut Animated, target: f32, spring: Option<Spring>, now: Instant) -> Result<()> {
     let from = a.value(now);
-    let v = a.go(now, target, spring);
-    match spring {
+    let clamped_spring = spring.and_then(|s| {
+        if s.omega.is_finite() && s.omega > 0.0 && s.zeta.is_finite() {
+            Some(Spring { omega: s.omega, zeta: s.zeta.clamp(0.05, 1.0) })
+        } else {
+            None
+        }
+    });
+    let v = a.go(now, target, clamped_spring);
+    match clamped_spring {
         Some(s) if !a.settled(now) => {
             let x = c.CreateSpringScalarAnimation()?;
             x.SetDampingRatio(s.zeta)?;
@@ -467,8 +565,11 @@ pub fn put(o: &impl Interface, name: &HSTRING, v: f32) -> Result<()> {
 pub fn go(o: &impl Interface, name: &HSTRING, from: Option<f32>, to: f32, on: Option<Spring>, after: Duration) -> Result<()> {
     let o: CompositionObject = o.cast()?;
     let c = o.Compositor()?;
-    // A spring without a way to go would not even start, and leave everything as it is.
-    let Some(s) = on.filter(|_| from != Some(to)) else {
+    let Some(s) = on
+        .filter(|_| from != Some(to))
+        .filter(|s| s.omega.is_finite() && s.omega > 0.0 && s.zeta.is_finite())
+        .map(|s| Spring { omega: s.omega, zeta: s.zeta.clamp(0.05, 1.0) })
+    else {
         return put(&o, name, to);
     };
     let a = c.CreateSpringScalarAnimation()?;
@@ -491,4 +592,27 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 /// Quick start, long soft landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+}
+
+/// Reads Windows "Transparency effects" (`HKCU\...\Personalize\EnableTransparency`).
+/// Defaults to `true` if unreadable.
+pub fn system_transparency_enabled() -> bool {
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
+    };
+    let mut val: u32 = 1;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut val as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    !ok || val != 0
 }

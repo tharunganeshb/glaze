@@ -45,7 +45,8 @@ impl StatsSampler {
                     let du = u.saturating_sub(self.prev_user);
                     let total = dk.saturating_add(du);
                     if total > 0 {
-                        cpu_percent = ((total.saturating_sub(di)) as f64 / total as f64 * 100.0) as f32;
+                        cpu_percent =
+                            ((total.saturating_sub(di)) as f64 / total as f64 * 100.0) as f32;
                     }
                 }
                 self.prev_idle = i;
@@ -73,12 +74,14 @@ impl StatsSampler {
         let mut pwr = SYSTEM_POWER_STATUS::default();
         let (battery_percent, on_ac_power) = unsafe {
             if GetSystemPowerStatus(&mut pwr).is_ok() {
-                let pct = if pwr.BatteryLifePercent <= 100 {
+                let no_battery = (pwr.BatteryFlag & 128) != 0 || pwr.BatteryFlag == 255;
+                let pct = if !no_battery && pwr.BatteryLifePercent <= 100 {
                     Some(pwr.BatteryLifePercent)
                 } else {
                     None
                 };
-                (pct, pwr.ACLineStatus == 1)
+                // ACLineStatus: 0 = Offline/Battery, 1 = Online, 255 = Unknown (treat unknown as AC)
+                (pct, pwr.ACLineStatus != 0)
             } else {
                 (None, true)
             }

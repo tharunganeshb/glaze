@@ -1,13 +1,20 @@
-//! Installed Start Menu & Desktop App Scanner with exact Win32 `HICON` extraction.
+//! Installed Start Menu & Desktop App Scanner (Glaze v5.0).
 //!
-//! Populates the expanded Glaze Start & Apps glass modal with 24+ real installed
-//! applications, their exact Windows icons, and full un-truncated names.
+//! Resolves real Windows Known Folders (`FOLDERID_CommonPrograms`, `FOLDERID_Programs`,
+//! `FOLDERID_Desktop`) via `SHGetKnownFolderPath` (supporting OneDrive Known Folder Move)
+//! and `%SystemRoot%` for Windows essentials.
 
 use crate::icons::extract_file_icon;
 use smooth_compose::Bitmap;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use windows::core::GUID;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{
+    FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, SHGetKnownFolderPath,
+    KNOWN_FOLDER_FLAG,
+};
 
 #[derive(Clone)]
 pub struct InstalledApp {
@@ -56,6 +63,17 @@ fn priority_rank(name_lower: &str) -> usize {
     999
 }
 
+fn known_folder(id: &GUID) -> Option<PathBuf> {
+    unsafe {
+        let pw = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let s = pw.to_string().ok();
+        if !pw.0.is_null() {
+            CoTaskMemFree(Some(pw.0 as *const _));
+        }
+        s.filter(|t| !t.is_empty()).map(PathBuf::from)
+    }
+}
+
 fn collect_shortcuts(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
     if depth == 0 {
         return;
@@ -87,29 +105,32 @@ fn collect_shortcuts(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>)
     }
 }
 
-/// Scans Windows Start Menu folders + Desktop shortcuts + portable Arke and extracts real icons.
+/// Scans Windows Start Menu folders + OneDrive-aware Desktop shortcuts + essentials.
 pub fn scan_installed_apps(max_apps: usize) -> Vec<InstalledApp> {
+    scan_installed_apps_inner(max_apps, true)
+}
+
+/// Fast catalog scan WITHOUT `SHGetFileInfoW` icon extraction (safe to run on a background worker).
+pub fn scan_installed_apps_paths(max_apps: usize) -> Vec<(String, String)> {
+    scan_installed_apps_inner(max_apps, false)
+        .into_iter()
+        .map(|a| (a.name, a.path))
+        .collect()
+}
+
+fn scan_installed_apps_inner(max_apps: usize, eager_icons: bool) -> Vec<InstalledApp> {
     let mut raw: Vec<(String, PathBuf)> = Vec::new();
 
-    if let Ok(pd) = std::env::var("PROGRAMDATA") {
-        collect_shortcuts(
-            &PathBuf::from(pd).join("Microsoft\\Windows\\Start Menu\\Programs"),
-            3,
-            &mut raw,
-        );
+    if let Some(p) = known_folder(&FOLDERID_CommonPrograms) {
+        collect_shortcuts(&p, 3, &mut raw);
     }
-    if let Ok(ad) = std::env::var("APPDATA") {
-        collect_shortcuts(
-            &PathBuf::from(ad).join("Microsoft\\Windows\\Start Menu\\Programs"),
-            3,
-            &mut raw,
-        );
+    if let Some(p) = known_folder(&FOLDERID_Programs) {
+        collect_shortcuts(&p, 3, &mut raw);
     }
-    if let Ok(up) = std::env::var("USERPROFILE") {
-        collect_shortcuts(&PathBuf::from(up).join("Desktop"), 1, &mut raw);
+    if let Some(p) = known_folder(&FOLDERID_Desktop) {
+        collect_shortcuts(&p, 1, &mut raw);
     }
 
-    // Add portable Arke if present in our workspace without launching it
     if let Ok(exe) = std::env::current_exe() {
         if let Some(root) = exe.parent().and_then(|p| p.parent()) {
             for cand in [
@@ -126,24 +147,31 @@ pub fn scan_installed_apps(max_apps: usize) -> Vec<InstalledApp> {
         }
     }
 
-    // Add built-in Windows essentials so they're always present with exact system icons
-    for (name, path) in [
-        ("File Explorer", "C:\\Windows\\explorer.exe"),
-        ("Task Manager", "C:\\Windows\\System32\\Taskmgr.exe"),
-        ("Notepad", "C:\\Windows\\System32\\notepad.exe"),
-        ("PowerShell", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+    let sys_path = PathBuf::from(&sys_root);
+    for (name, rel) in [
+        ("File Explorer", "explorer.exe"),
+        ("Task Manager", "System32\\Taskmgr.exe"),
+        ("Notepad", "System32\\notepad.exe"),
+        (
+            "PowerShell",
+            "System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        ),
     ] {
-        let pb = PathBuf::from(path);
+        let pb = sys_path.join(rel);
         if pb.exists() {
             raw.push((name.into(), pb));
         }
     }
 
-    // Deduplicate by lowercase name and rank priority apps first
     let mut seen = HashSet::new();
     let mut dedup: Vec<(String, PathBuf)> = Vec::new();
     for (name, path) in raw {
-        let key = name.trim().to_ascii_lowercase();
+        // Accent-insensitive + punctuation-stripped key so duplicate Steam / Desktop shortcuts never appear twice!
+        let key: String = win10ui_core::fold_ascii_lower(name.trim())
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
         if !key.is_empty() && seen.insert(key) {
             dedup.push((name.trim().to_string(), path));
         }
@@ -152,7 +180,8 @@ pub fn scan_installed_apps(max_apps: usize) -> Vec<InstalledApp> {
     dedup.sort_by(|a, b| {
         let ra = priority_rank(&a.0.to_ascii_lowercase());
         let rb = priority_rank(&b.0.to_ascii_lowercase());
-        ra.cmp(&rb).then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
+        ra.cmp(&rb)
+            .then_with(|| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()))
     });
 
     dedup
@@ -161,9 +190,11 @@ pub fn scan_installed_apps(max_apps: usize) -> Vec<InstalledApp> {
         .enumerate()
         .map(|(idx, (name, path))| {
             let p_str = path.to_string_lossy().to_string();
-            // Eagerly extract native Win32 HICONs for the first 24 visible tiles (fast startup);
-            // remaining apps load icons lazily when matched in Start Menu live search.
-            let icon = if idx < 24 { extract_file_icon(&p_str) } else { None };
+            let icon = if eager_icons && idx < 24 {
+                extract_file_icon(&p_str)
+            } else {
+                None
+            };
             InstalledApp {
                 name,
                 path: p_str,

@@ -1,16 +1,17 @@
 //! Reusable GPU DirectComposition Glassmorphism Window (`GlassSurface`).
 //!
-//! Gives EVERY modal, popover, Command Palette, and Studio Settings window
-//! true `smooth-compose::Glass` rendering:
-//! - Live blurred translucent backdrop (`Backdrop::Live` + saturation boost)
-//! - Subtle top-to-bottom vertical frosted gradient tint
-//! - Specular 1px top-lit glass rim
-//! - Nine-grid soft + contact outer drop shadow floating cleanly on transparent padding
-//! - Hardware-composited spring `pop_in` animation (fade + zoom from anchor)
+//! Upgraded for Glaze v5.0:
+//! - `SHADOW_PAD = 42.0` DIPs (eliminates the 6px bottom shadow clip on all floating modals)
+//! - Exact rounded pixel alignment between `Glass` clip rect and `Layer` offset (zero 0.5px seam at 125%/175% DPI)
+//! - Single-rim architecture (`glass.set_rim_visible(false)`) so Direct2D's directional specular bevel rim
+//!   renders cleanly with zero double-rim halo
+//! - Style memoization (`restyle_with_blur`) so 1-2s live ticks never rebuild DComp blur/shadow graphs needlessly
+//! - Automatic `Gfx::force_recover()` retry on `D2DERR_RECREATE_TARGET` / GPU driver reset
 
 use smooth_compose::{Backdrop, Gfx, Glass, GlassStyle, Layer, Painter, Shape};
 use smooth_shapes::color::Palette;
 use smooth_shapes::rect;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 use windows::core::Interface;
@@ -19,9 +20,17 @@ use windows::UI::Composition::ContainerVisual;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 
-/// Transparent shadow margin around every floating glass card (DIPs) so the
-/// nine-grid drop shadow never clips to a harsh rectangular window edge.
-pub const SHADOW_PAD: f32 = 34.0;
+/// Transparent shadow margin around every floating glass card (DIPs).
+/// Must cover `shadow_reach (34) + vertical drop offset (~6.12) + 2px safety = 42.0`.
+pub const SHADOW_PAD: f32 = 42.0;
+
+#[derive(Clone, PartialEq)]
+struct StyleKey {
+    palette: Palette,
+    live_glass: bool,
+    shadow_bits: u32,
+    blur_bits: u32,
+}
 
 pub struct GlassSurface {
     pub gfx: Rc<Gfx>,
@@ -31,12 +40,13 @@ pub struct GlassSurface {
     pub layer: Layer,
     pub content_w: f32,
     pub content_h: f32,
+    pub radius: f32,
     pub scale: f32,
+    last_style: RefCell<Option<StyleKey>>,
 }
 
 impl GlassSurface {
-    /// Attaches a DirectComposition `Glass` surface to an existing `WS_EX_NOREDIRECTIONBITMAP` popup HWND.
-    /// The HWND size should be `((content_w + SHADOW_PAD * 2) * scale, (content_h + SHADOW_PAD * 2) * scale)`.
+    #[allow(dead_code)]
     pub fn attach(
         gfx: &Rc<Gfx>,
         hwnd: HWND,
@@ -49,8 +59,36 @@ impl GlassSurface {
         shadow_strength: f32,
         pop_anchor_norm: (f32, f32),
     ) -> Result<Self, String> {
-        let total_w = (content_w + SHADOW_PAD * 2.0) * scale;
-        let total_h = (content_h + SHADOW_PAD * 2.0) * scale;
+        Self::attach_with_blur(
+            gfx,
+            hwnd,
+            content_w,
+            content_h,
+            radius,
+            scale,
+            palette,
+            live_glass,
+            shadow_strength,
+            28.0,
+            pop_anchor_norm,
+        )
+    }
+
+    pub fn attach_with_blur(
+        gfx: &Rc<Gfx>,
+        hwnd: HWND,
+        content_w: f32,
+        content_h: f32,
+        radius: f32,
+        scale: f32,
+        palette: &Palette,
+        live_glass: bool,
+        shadow_strength: f32,
+        blur_sigma: f32,
+        pop_anchor_norm: (f32, f32),
+    ) -> Result<Self, String> {
+        let total_w = ((content_w + SHADOW_PAD * 2.0) * scale).round();
+        let total_h = ((content_h + SHADOW_PAD * 2.0) * scale).round();
 
         let interop: ICompositorDesktopInterop =
             gfx.compositor.cast().map_err(|e| format!("DesktopInterop: {e}"))?;
@@ -66,6 +104,8 @@ impl GlassSurface {
         target.SetRoot(&root).map_err(|e| e.to_string())?;
 
         let glass = Glass::new(gfx, (total_w, total_h)).map_err(|e| e.to_string())?;
+        // Single-pass directional bevel rim is drawn cleanly in Direct2D (`theme_palettes.rs`)
+        let _ = glass.set_rim_visible(false);
         let layer = gfx.layer().map_err(|e| e.to_string())?;
         glass
             .content
@@ -76,31 +116,44 @@ impl GlassSurface {
             .and_then(|c| c.InsertAtTop(&glass.root))
             .map_err(|e| e.to_string())?;
 
-        let backdrop = if live_glass { Backdrop::Live } else { Backdrop::Solid };
-        let style = GlassStyle::new(gfx, backdrop, scale, shadow_strength.max(0.55))
+        let backdrop = if live_glass {
+            Backdrop::Live
+        } else {
+            Backdrop::Solid
+        };
+        let style = GlassStyle::new_with_blur(gfx, backdrop, scale, shadow_strength, blur_sigma)
             .map_err(|e| e.to_string())?;
         glass.style(&style, palette).map_err(|e| e.to_string())?;
 
-        let pad_px = SHADOW_PAD * scale;
+        let pad_px = (SHADOW_PAD * scale).round();
+        let cw_px = (content_w * scale).round();
+        let ch_px = (content_h * scale).round();
         let shape = Shape {
-            rect: rect(pad_px, pad_px, content_w * scale, content_h * scale),
+            rect: rect(pad_px, pad_px, cw_px, ch_px),
             radius: radius * scale,
         };
         glass.move_to(shape, None).map_err(|e| e.to_string())?;
         layer
             .visual
             .SetOffset(windows_numerics::Vector3 {
-                X: pad_px.round(),
-                Y: pad_px.round(),
+                X: pad_px,
+                Y: pad_px,
                 Z: 0.0,
             })
             .map_err(|e| e.to_string())?;
 
         let origin = (
-            pad_px + content_w * scale * pop_anchor_norm.0,
-            pad_px + content_h * scale * pop_anchor_norm.1,
+            pad_px + cw_px * pop_anchor_norm.0,
+            pad_px + ch_px * pop_anchor_norm.1,
         );
         let _ = glass.pop_in(origin, Duration::from_millis(165));
+
+        let key = StyleKey {
+            palette: *palette,
+            live_glass,
+            shadow_bits: shadow_strength.to_bits(),
+            blur_bits: blur_sigma.to_bits(),
+        };
 
         Ok(Self {
             gfx: gfx.clone(),
@@ -110,19 +163,105 @@ impl GlassSurface {
             layer,
             content_w,
             content_h,
+            radius,
             scale,
+            last_style: RefCell::new(Some(key)),
         })
     }
 
+    #[allow(dead_code)]
     pub fn restyle(&self, palette: &Palette, live_glass: bool, shadow_strength: f32) {
-        let backdrop = if live_glass { Backdrop::Live } else { Backdrop::Solid };
-        if let Ok(style) = GlassStyle::new(&self.gfx, backdrop, self.scale, shadow_strength.max(0.55)) {
-            let _ = self.glass.style(&style, palette);
+        self.restyle_with_blur(palette, live_glass, shadow_strength, 28.0);
+    }
+
+    /// Re-styles DirectComposition backdrop/shadow ONLY when style inputs actually changed.
+    pub fn restyle_with_blur(
+        &self,
+        palette: &Palette,
+        live_glass: bool,
+        shadow_strength: f32,
+        blur_sigma: f32,
+    ) {
+        let next = StyleKey {
+            palette: *palette,
+            live_glass,
+            shadow_bits: shadow_strength.to_bits(),
+            blur_bits: blur_sigma.to_bits(),
+        };
+        if self.last_style.borrow().as_ref() == Some(&next) {
+            return;
+        }
+        let backdrop = if live_glass {
+            Backdrop::Live
+        } else {
+            Backdrop::Solid
+        };
+        if let Ok(style) = GlassStyle::new_with_blur(
+            &self.gfx,
+            backdrop,
+            self.scale,
+            shadow_strength,
+            blur_sigma,
+        ) {
+            if self.glass.style(&style, palette).is_ok() {
+                *self.last_style.borrow_mut() = Some(next);
+            }
         }
     }
 
-    pub fn paint(&self, draw: impl FnOnce(&mut Painter)) {
-        let _ = self.layer.paint(self.content_w, self.content_h, self.scale, draw);
+    /// Resizes or rescales the glass surface cleanly (e.g. dynamic QuickSettings height or `WM_DPICHANGED`).
+    pub fn resize_and_rescale(
+        &mut self,
+        content_w: f32,
+        content_h: f32,
+        scale: f32,
+        palette: &Palette,
+        live_glass: bool,
+        shadow_strength: f32,
+        blur_sigma: f32,
+    ) {
+        let scale_changed = (self.scale - scale).abs() > 0.001;
+        self.content_w = content_w;
+        self.content_h = content_h;
+        self.scale = scale;
+
+        let total_w = ((content_w + SHADOW_PAD * 2.0) * scale).round();
+        let total_h = ((content_h + SHADOW_PAD * 2.0) * scale).round();
+        let pad_px = (SHADOW_PAD * scale).round();
+        let cw_px = (content_w * scale).round();
+        let ch_px = (content_h * scale).round();
+
+        let _ = self.glass.resize_overlay(total_w, total_h);
+        let _ = self.glass.move_to(
+            Shape {
+                rect: rect(pad_px, pad_px, cw_px, ch_px),
+                radius: self.radius * scale,
+            },
+            None,
+        );
+        let _ = self.layer.visual.SetOffset(windows_numerics::Vector3 {
+            X: pad_px,
+            Y: pad_px,
+            Z: 0.0,
+        });
+        if scale_changed {
+            *self.last_style.borrow_mut() = None;
+            self.restyle_with_blur(palette, live_glass, shadow_strength, blur_sigma);
+        }
+    }
+
+    pub fn paint(&self, draw: impl Fn(&mut Painter)) {
+        if self
+            .layer
+            .paint(self.content_w, self.content_h, self.scale, |p| draw(p))
+            .is_err()
+        {
+            if self.gfx.force_recover() {
+                let _ = self
+                    .layer
+                    .paint(self.content_w, self.content_h, self.scale, |p| draw(p));
+            }
+        }
     }
 
     /// Converts window-client pixel `(x_px, y_px)` to logical content coordinates `(x_dip, y_dip)`.

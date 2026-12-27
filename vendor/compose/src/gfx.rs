@@ -2,6 +2,7 @@
 use crate::painter::{Painter, Shared};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows::core::*;
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
@@ -16,7 +17,10 @@ use windows::Win32::System::WinRT::Composition::*;
 use windows::UI::Composition::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
+static NEXT_GFX_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct Gfx {
+    pub id: u64,
     pub compositor: Compositor,
     pub factory: ID2D1Factory1,
     device: RefCell<ID2D1Device>,
@@ -35,7 +39,17 @@ fn d3d_device() -> Result<ID3D11Device> {
         let mut dev = None;
         let mut last = Error::empty();
         for kind in [D3D_DRIVER_TYPE_WARP, D3D_DRIVER_TYPE_HARDWARE] {
-            match D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None) {
+            match D3D11CreateDevice(
+                None,
+                kind,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                None,
+            ) {
                 Ok(()) => break,
                 Err(e) => last = e,
             }
@@ -49,11 +63,23 @@ impl Gfx {
     pub fn new() -> Result<Rc<Gfx>> {
         unsafe {
             let compositor = Compositor::new()?;
-            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let factory: ID2D1Factory1 =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let d3d = d3d_device()?;
             let device = factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
-            let surfaces = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&device)?;
-            Ok(Rc::new(Gfx { compositor, shared: Rc::new(Shared::new(&factory)?), factory, device: RefCell::new(device), d3d: RefCell::new(d3d), surfaces, generation: Cell::new(1) }))
+            let surfaces = compositor
+                .cast::<ICompositorInterop>()?
+                .CreateGraphicsDevice(&device)?;
+            Ok(Rc::new(Gfx {
+                id: NEXT_GFX_ID.fetch_add(1, Ordering::Relaxed),
+                compositor,
+                shared: Rc::new(Shared::new(&factory)?),
+                factory,
+                device: RefCell::new(device),
+                d3d: RefCell::new(d3d),
+                surfaces,
+                generation: Cell::new(1),
+            }))
         }
     }
     /// Only what is needed to measure text.
@@ -69,16 +95,25 @@ impl Gfx {
             if self.d3d.borrow().GetDeviceRemovedReason().is_ok() {
                 return false;
             }
+        }
+        self.force_recover()
+    }
+    /// Unconditionally recreates the D3D/D2D device and rebinds `CompositionGraphicsDevice`
+    /// (needed when WARP stays `S_OK` after a hardware GPU TDR / `RenderingDeviceReplaced`).
+    pub fn force_recover(&self) -> bool {
+        unsafe {
             let made = (|| -> Result<()> {
                 let d3d = d3d_device()?;
                 let device = self.factory.CreateDevice(&d3d.cast::<IDXGIDevice>()?)?;
-                self.surfaces.cast::<ICompositionGraphicsDeviceInterop>()?.SetRenderingDevice(&device)?;
+                self.surfaces
+                    .cast::<ICompositionGraphicsDeviceInterop>()?
+                    .SetRenderingDevice(&device)?;
                 *self.d3d.borrow_mut() = d3d;
                 *self.device.borrow_mut() = device;
                 Ok(())
             })();
             if made.is_ok() {
-                self.generation.set(self.generation.get() + 1);
+                self.generation.set(self.generation.get().saturating_add(1));
             }
             made.is_ok()
         }
@@ -103,28 +138,91 @@ impl Gfx {
         })
     }
     /// Paint into memory instead of on screen. Pixels are premultiplied BGRA.
-    pub fn offscreen(&self, w: u32, h: u32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<Vec<u8>> {
+    pub fn offscreen(
+        &self,
+        w: u32,
+        h: u32,
+        scale: f32,
+        draw: impl FnOnce(&mut Painter),
+    ) -> Result<Vec<u8>> {
+        if w == 0 || h == 0 || !scale.is_finite() || scale <= 0.0 || w > 8192 || h > 8192 {
+            return Err(Error::from(windows::Win32::Foundation::E_INVALIDARG));
+        }
+        let total = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
         unsafe {
-            let dc = self.device.borrow().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-            let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
-            let mut props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
+            let dc = self
+                .device
+                .borrow()
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let format = D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            };
+            let mut props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: format,
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                ..Default::default()
+            };
             let size = D2D_SIZE_U { width: w, height: h };
             let target = dc.CreateBitmap(size, None, 0, &props)?;
             props.bitmapOptions = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
             let read = dc.CreateBitmap(size, None, 0, &props)?;
             dc.SetTarget(&target);
             dc.BeginDraw();
-            dc.Clear(None);
-            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: 0.0, M32: 0.0 };
-            draw(&mut Painter::new(&dc, self, base, scale, (w as f32 / scale, h as f32 / scale)));
-            dc.EndDraw(None, None)?;
+            {
+                struct DcEndGuard<'a>(&'a ID2D1DeviceContext, bool);
+                impl Drop for DcEndGuard<'_> {
+                    fn drop(&mut self) {
+                        if !self.1 {
+                            unsafe {
+                                let _ = self.0.EndDraw(None, None);
+                            }
+                        }
+                    }
+                }
+                let mut guard = DcEndGuard(&dc, false);
+                dc.Clear(None);
+                let base = Matrix3x2 {
+                    M11: scale,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: scale,
+                    M31: 0.0,
+                    M32: 0.0,
+                };
+                draw(&mut Painter::new(
+                    &dc,
+                    self,
+                    base,
+                    scale,
+                    (w as f32 / scale, h as f32 / scale),
+                ));
+                guard.1 = true;
+                dc.EndDraw(None, None)?;
+            }
             read.CopyFromBitmap(None, &target, None)?;
             let m = read.Map(D2D1_MAP_OPTIONS_READ)?;
-            let mut out = Vec::with_capacity((w * h * 4) as usize);
-            for y in 0..h as usize {
-                out.extend_from_slice(std::slice::from_raw_parts(m.bits.add(y * m.pitch as usize), w as usize * 4));
+            struct UnmapGuard<'a>(&'a ID2D1Bitmap1);
+            impl Drop for UnmapGuard<'_> {
+                fn drop(&mut self) {
+                    unsafe {
+                        let _ = self.0.Unmap();
+                    }
+                }
             }
-            read.Unmap()?;
+            let _unmap = UnmapGuard(&read);
+            let mut out = Vec::with_capacity(total);
+            for y in 0..h as usize {
+                out.extend_from_slice(std::slice::from_raw_parts(
+                    m.bits.add(y * m.pitch as usize),
+                    w as usize * 4,
+                ));
+            }
             Ok(out)
         }
     }
@@ -143,11 +241,24 @@ pub struct Layer {
 impl Layer {
     /// Paint `w`×`h` DIPs at `scale`. The surface is reused while the size stays the same.
     pub fn paint(&self, w: f32, h: f32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<()> {
-        let px = ((w * scale).ceil().max(1.0) as i32, (h * scale).ceil().max(1.0) as i32);
+        if !w.is_finite() || !h.is_finite() || !scale.is_finite() || scale <= 0.0 {
+            return Err(Error::from(windows::Win32::Foundation::E_INVALIDARG));
+        }
+        let px = (
+            ((w * scale).ceil().clamp(1.0, 8192.0)) as i32,
+            ((h * scale).ceil().clamp(1.0, 8192.0)) as i32,
+        );
         unsafe {
             let mut slot = self.surface.borrow_mut();
             if slot.is_none() {
-                let s = self.gfx.surfaces.CreateDrawingSurface(Size { Width: px.0 as f32, Height: px.1 as f32 }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied)?;
+                let s = self.gfx.surfaces.CreateDrawingSurface(
+                    Size {
+                        Width: px.0 as f32,
+                        Height: px.1 as f32,
+                    },
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    DirectXAlphaMode::Premultiplied,
+                )?;
                 self.brush.SetSurface(&s)?;
                 self.brush.SetStretch(CompositionStretch::None)?;
                 self.brush.SetHorizontalAlignmentRatio(0.0)?;
@@ -161,14 +272,37 @@ impl Layer {
                 interop.Resize(windows::Win32::Foundation::SIZE { cx: px.0, cy: px.1 })?;
                 self.size.set(px);
             }
-            self.visual.SetSize(Vector2 { X: px.0 as f32, Y: px.1 as f32 })?;
+            self.visual.SetSize(Vector2 {
+                X: px.0 as f32,
+                Y: px.1 as f32,
+            })?;
             let mut at = POINT::default();
             let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
+            // RAII guard ensures EndDraw always runs even if `draw` unwinds on panic.
+            struct EndDrawGuard<'a>(&'a ICompositionDrawingSurfaceInterop, bool);
+            impl Drop for EndDrawGuard<'_> {
+                fn drop(&mut self) {
+                    if !self.1 {
+                        unsafe {
+                            let _ = self.0.EndDraw();
+                        }
+                    }
+                }
+            }
+            let mut guard = EndDrawGuard(&interop, false);
             dc.SetDpi(96.0, 96.0);
-            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: at.x as f32, M32: at.y as f32 };
+            let base = Matrix3x2 {
+                M11: scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: scale,
+                M31: at.x as f32,
+                M32: at.y as f32,
+            };
             dc.SetTransform(&base);
             dc.Clear(None);
             draw(&mut Painter::new(&dc, &self.gfx, base, scale, (w, h)));
+            guard.1 = true;
             interop.EndDraw()?;
             self.painted.set(self.gfx.generation());
             Ok(())

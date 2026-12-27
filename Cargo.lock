@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-compose"
-version = "3.0.0"
+version = "6.0.0"
 dependencies = [
  "smooth-motion",
  "smooth-shapes",
@@ -127,11 +127,11 @@ dependencies = [
 
 [[package]]
 name = "smooth-motion"
-version = "3.0.0"
+version = "6.0.0"
 
 [[package]]
 name = "smooth-shapes"
-version = "3.0.0"
+version = "6.0.0"
 dependencies = [
  "serde",
 ]
@@ -205,7 +205,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "win10ui-core"
-version = "3.0.0"
+version = "6.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "win10ui-platform"
-version = "3.0.0"
+version = "6.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "win10ui-shell"
-version = "3.0.0"
+version = "6.0.0"
 dependencies = [
  "serde",
  "serde_json",
